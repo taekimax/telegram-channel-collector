@@ -1,0 +1,2 @@
+# crontab -e 에 한 줄 추가 (경로는 설치 위치에 맞게)
+7 * * * * /usr/bin/env python3 $HOME/workspace/skills/telegram-channel-collector/tgcollect.py run >> $HOME/workspace/data/telegram-channel-collector/cron.log 2>&1

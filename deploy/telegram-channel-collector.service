@@ -1,0 +1,8 @@
+# systemd user service. Copy both files to ~/.config/systemd/user/, adjust the path, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now telegram-channel-collector.timer
+[Unit]
+Description=Collect public Telegram channel posts (one run)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env python3 %h/workspace/skills/telegram-channel-collector/tgcollect.py run

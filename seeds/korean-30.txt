@@ -1,0 +1,32 @@
+# 초기 수집 채널 30개 (한국어 공개 채널). 한 줄에 하나, # 뒤는 메모.
+# 사용: python3 tgcollect.py channels add --file seeds/korean-30.txt
+bornlupin            # 루팡
+hanachina            # 하나 중국/신흥국 전략 김경환
+tnbfolio             # TNBfolio
+darthacking          # AWAKE - 실시간 주식 공시 정리채널
+g2strategy           # 한투증권 미국/중국전략 정정영
+samsung_global_ai_sw # [삼성 이영진] 글로벌 AI/SW
+meritz_tech          # [메리츠 Tech 김선우, 양승수, 김동관]
+cahier_de_market     # 카이에 de market
+globaletfi           # [하나증권 ETF] 박승진
+hana_us_stock        # 하나증권 미국주식 강재구
+badonions            # BadOnion 나쁜양파
+chartbook260226      # Chart Book
+w_compass            # 부의 나침반
+kis_robotics         # [한투증권 로보틱스 최건]
+maddingstock         # 스탁이지 - AI 투자 어시스턴트
+battery_kwon         # 키움 이차전지 권준수
+shstrategy           # [신한 리서치본부] 주식전략/시황/퀀트
+thebio111            # 더바이오 뉴스룸
+insightvaluelee      # 이상헌 부장 iM 지주/ESG/중소형주
+gaoshoukorea         # 재야의 고수들
+stoner8740           # 팔칠사공스토너 실전투자 인사이트
+pharmbiohana         # 제약/바이오/미용 원리버 Oneriver
+defence_24           # 우주방산AI로봇 아카이브
+kyaooo               # 캬오의 공부방
+hanaglobalbottomup   # [하나증권 해외주식분석]
+huhpharm             # 허혜민의 제약/바이오 소식통
+bioksm               # 미래에셋 제약/바이오 김승민
+toptownquant         # [DAOL퀀트 김경훈] 탑다운 전략
+growthresearch       # 그로쓰리서치(Growth Research) [독립리서치]
+battery4454          # 엘앤에프 & 2차전지 이야기
