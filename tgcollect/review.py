@@ -1,8 +1,7 @@
-"""Channel review: which channels to drop and which to consider adding.
+"""Channel review: a read-only view of the Heatseeker-style channel rules.
 
-Adapted from the channel-management rules of a larger feed system, scaled down for a
-30-channel list that an assistant reviews with its owner in chat. Nothing here changes
-the channel list; it only produces suggestions.
+``rank`` is the autonomous selector; this command only reports rule failures,
+collection problems, and forwarded-source candidates.  It changes nothing.
 """
 
 from __future__ import annotations
@@ -18,6 +17,7 @@ from .store import ChannelList, Store
 
 KST = timezone(timedelta(hours=9))
 OBSERVATION_DAYS = 14
+VOLUME_MAX_POSTS = 700
 INACTIVE_BELOW = 7              # posts in the observation window
 SHORT_POST_CHARS = 30           # non-whitespace characters
 LONG_POST_CHARS = 90
@@ -82,6 +82,9 @@ def review(store: Store, channels: ChannelList, now: int) -> Dict[str, Any]:
         busy_days = sum(1 for v in per_day.values() if v >= BUSY_DAY_POSTS)
         ratio = hangul_ratio([r["text"] for r in posts])
         reasons = []
+        if n > VOLUME_MAX_POSTS:
+            reasons.append(f"볼륨 초과: 최근 {OBSERVATION_DAYS}일 게시물 {n}건 "
+                           f"(상한 {VOLUME_MAX_POSTS}건)")
         if complete:
             if n < INACTIVE_BELOW:
                 reasons.append(f"비활성: 최근 {OBSERVATION_DAYS}일 게시물 {n}건")
@@ -112,6 +115,12 @@ def review(store: Store, channels: ChannelList, now: int) -> Dict[str, Any]:
     for item in channels.data.get("removed", []):
         try:
             if now - iso_to_epoch(item["at"]) < REMOVED_COOLDOWN_DAYS * 86400:
+                removed_recent.add(item["handle"])
+        except (KeyError, ValueError):
+            continue
+    for item in channels.data.get("exclusions", []):
+        try:
+            if iso_to_epoch(item["barred_until"]) > now:
                 removed_recent.add(item["handle"])
         except (KeyError, ValueError):
             continue
@@ -173,5 +182,5 @@ def render_markdown(report: Dict[str, Any]) -> str:
     incomplete = [c["handle"] for c in report["channels"] if not c["history_complete"]]
     if incomplete:
         lines += ["", f"관찰 기간이 {w['days']}일이 안 돼 내용 기준을 적용하지 않은 채널: {', '.join(incomplete)}"]
-    lines += ["", "이 목록은 제안입니다. 채널 변경은 소유자가 확인한 뒤에만 적용합니다."]
+    lines += ["", "이 목록은 읽기 전용 점검입니다. 자율 적용은 `rank --auto`, 미리보기는 `rank`입니다."]
     return "\n".join(lines)

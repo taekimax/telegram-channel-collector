@@ -87,7 +87,7 @@ class ChannelRead:
     """What one channel's pages held — no database involved, so a thread can do it."""
 
     handle: str
-    status: str = "ok"            # ok | failed
+    status: str = "ok"            # ok | failed | skipped (run_deadline, not_korean)
     error: Optional[str] = None
     pages: int = 0
     posts: List[Post] = field(default_factory=list)
@@ -95,11 +95,13 @@ class ChannelRead:
     oldest_epoch: Optional[int] = None
     done_reason: Optional[str] = None   # cutoff | known | exhausted | None (=page limit)
     title: Optional[str] = None
+    warnings: List[str] = field(default_factory=list)
 
 
 def read_channel(fetcher, handle: str, cutoff: int, known_newest: Optional[int],
                  max_pages: int = MAX_PAGES_PER_CHANNEL, page_gap: float = 0.0,
-                 sleep: Callable[[float], None] = time.sleep) -> ChannelRead:
+                 sleep: Callable[[float], None] = time.sleep,
+                 korean_only: bool = False, min_hangul_ratio: float = 0.3) -> ChannelRead:
     """Walk a channel's preview newest → older and keep what is inside the window.
 
     It stops at whichever comes first:
@@ -126,6 +128,18 @@ def read_channel(fetcher, handle: str, cutoff: int, known_newest: Optional[int],
             if not page.posts:
                 read.done_reason = "exhausted"
                 break
+            # Korean-only gate: check the newest page before keeping anything.
+            # A channel that drifted to mostly non-Korean is skipped for this
+            # run (per-run skip, retried next hour); it is not removed here.
+            if read.pages == 1 and korean_only:
+                ratio = hangul_ratio([p.text for p in page.posts])
+                if ratio is None or ratio < min_hangul_ratio:
+                    shown = "-" if ratio is None else f"{ratio:.0%}"
+                    read.status = "skipped"
+                    read.error = "not_korean"
+                    read.warnings.append(f"not_korean (hangul {shown})")
+                    read.posts = []
+                    return read
             ids = [p.post_id for p in page.posts]
             oldest_id = min(ids)
             if previous_oldest is not None and oldest_id >= previous_oldest:
@@ -212,13 +226,28 @@ def _earliest(*values: Optional[int]) -> Optional[int]:
     return min(present) if present else None
 
 
+def _skipped_result(store: Store, state: Dict, read: ChannelRead) -> ChannelResult:
+    """A skipped read (deadline, Korean-only gate): nothing stored, failure count untouched."""
+    result = ChannelResult(handle=read.handle, status="skipped", error=read.error,
+                           pages=read.pages, warnings=list(read.warnings))
+    if read.error == "not_korean":
+        state["last_error"] = read.warnings[0] if read.warnings else "not_korean"
+        store.save_state(state)
+    return result
+
+
 def collect_channel(store: Store, fetcher, handle: str, retention_days: int, now: int,
-                    max_pages: int = MAX_PAGES_PER_CHANNEL) -> ChannelResult:
+                    max_pages: int = MAX_PAGES_PER_CHANNEL,
+                    korean_only: bool = False, min_hangul_ratio: float = 0.3) -> ChannelResult:
     """Read one channel and write it at once (the `--channel` path and the tests)."""
     state = store.state(handle)
     state["last_attempt_at"] = epoch_to_iso(now)
     cutoff = now - retention_days * 86400
-    read = read_channel(fetcher, handle, cutoff, state.get("newest_post_id"), max_pages=max_pages)
+    read = read_channel(fetcher, handle, cutoff, state.get("newest_post_id"),
+                        max_pages=max_pages, korean_only=korean_only,
+                        min_hangul_ratio=min_hangul_ratio)
+    if read.status == "skipped":
+        return _skipped_result(store, state, read)
     return apply_read(store, state, read, now, retention_days)
 
 
@@ -266,6 +295,8 @@ def run_collection(store: Store, channels: ChannelList, fetcher, now: Optional[i
     started = int(now if now is not None else clock())
     run_id = store.start_run(started)
     retention = channels.settings["retention_days"]
+    korean_only = channels.settings.get("korean_only", True)
+    min_ratio = channels.settings.get("min_hangul_ratio", 0.3)
     targets = [c["handle"] for c in channels.active()]
     if only:
         targets = [h for h in targets if h in only]
@@ -279,7 +310,8 @@ def run_collection(store: Store, channels: ChannelList, fetcher, now: Optional[i
         if clock() - started > deadline_seconds:
             return ChannelRead(handle=handle, status="skipped", error="run_deadline")
         return read_channel(fetcher, handle, cutoff, states[handle].get("newest_post_id"),
-                            page_gap=page_gap)
+                            page_gap=page_gap, korean_only=korean_only,
+                            min_hangul_ratio=min_ratio)
 
     if workers > 1 and len(targets) > 1:
         by_handle: Dict[str, ChannelResult] = {}
@@ -293,8 +325,7 @@ def run_collection(store: Store, channels: ChannelList, fetcher, now: Optional[i
                     read_result = ChannelRead(handle=handle, status="failed",
                                               error=f"internal: {type(exc).__name__}")
                 if read_result.status == "skipped":
-                    by_handle[handle] = ChannelResult(handle=handle, status="skipped",
-                                                      error=read_result.error)
+                    by_handle[handle] = _skipped_result(store, states[handle], read_result)
                 else:
                     by_handle[handle] = apply_read(store, states[handle], read_result,
                                                    started, retention)
@@ -303,11 +334,9 @@ def run_collection(store: Store, channels: ChannelList, fetcher, now: Optional[i
         for handle in targets:
             read_result = read(handle)
             if read_result.status == "skipped":
-                results.append(ChannelResult(handle=handle, status="skipped",
-                                             error=read_result.error))
+                results.append(_skipped_result(store, states[handle], read_result))
             else:
                 results.append(apply_read(store, states[handle], read_result, started, retention))
-
     pruned = store.prune(retention, started) if prune else 0
     failed = [r for r in results if r.status in ("failed", "skipped")]
     summary = {

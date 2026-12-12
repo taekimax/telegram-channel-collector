@@ -15,7 +15,7 @@
 mkdir -p ~/workspace/skills
 git clone https://github.com/taekimax/telegram-channel-collector ~/workspace/skills/telegram-channel-collector
 cd ~/workspace/skills/telegram-channel-collector
-python3 tgcollect.py selftest          # 네트워크 없이 내장 테스트 79개
+python3 tgcollect.py selftest          # 네트워크 없이 내장 테스트
 python3 tgcollect.py probe bornlupin   # 실제 페이지 한 장을 읽어 연결과 화면 구조 확인
 python3 tgcollect.py channels add --file seeds/korean-30.txt
 python3 tgcollect.py run               # 첫 실행은 채널마다 30일치를 가져옴
@@ -51,23 +51,29 @@ python3 tgcollect.py run               # 첫 실행은 채널마다 30일치를 
 | `status --strict` | 수집 상태 점검, 문제가 있으면 종료 코드 3 |
 | `recent --hours 24 [--channel a b] [--grep 단어] [--dedup] [--format md\|json\|jsonl]` | 저장된 글 읽기 (`--dedup`: 같은 원본 글은 대표 1건만) |
 | `channels list / add / remove / block / pin / disable` | 채널 관리 (최대 30개) |
-| `review` | 최근 14일 기준 제외 후보와 추가 후보 |
+| `rank [--json]` | Heatseeker식 자율 랭킹 미리보기 (상태 변경 없음) |
+| `rank --auto [--json]` | 확인 없이 제외·후보 추가·플래그 변경 적용 + 결정 로그 |
+| `review` | 최근 14일 기준 규칙 위반과 추가 후보 읽기 전용 점검 |
 | `probe <채널>` | 채널 첫 페이지만 읽어 확인 (저장 안 함) |
 
 데이터는 `$TGCOLLECT_HOME`, 없으면 이 저장소가 들어 있는 워크스페이스의
-`data/telegram-channel-collector/`에 `channels.json`과 `messages.sqlite3`로 저장됩니다. 도구를 업데이트해도
-이 폴더는 그대로 둡니다.
+`data/telegram-channel-collector/`에 `channels.json`, `messages.sqlite3`,
+`ranking-decisions.jsonl`로 저장됩니다. 도구를 업데이트해도 이 폴더는 그대로 둡니다.
 
-## 채널 점검 기준
+## 자율 채널 랭킹 기준
 
-`review`는 한국시간으로 지난 14일을 봅니다.
+`rank`와 `rank --auto`는 한국시간으로 완료된 지난 14일을 봅니다. 미리보기와 자율 적용은
+같은 계획을 쓰며, 후보는 선택 순서에 도달했을 때 공개 페이지와 한국어 비중을 실제로 확인합니다.
 
-- 제외 후보: 글 7건 미만, 30자 미만 짧은 글 70% 초과, 하루 18건 이상인 날 6일 이상이면서 90자 이상 글
-  30% 미만, 한글 비중이 낮은 채널. 고정(pin) 채널은 제외 후보에 넣지 않습니다.
-- 추가 후보: 수집 중인 채널들이 전달한 출처 채널을 서로 다른 원문 수, 총 전달 수, 전달한 채널 수 순으로
-  정렬합니다. 본문이 있는 전달만 세고, 한국어 채널만 남기며, 차단했거나 28일 안에 뺀 채널은 뺍니다.
-
-점검 결과는 제안일 뿐이고, 채널 변경은 소유자가 확인한 뒤에만 적용합니다.
+- 제외 규칙: 14일 게시물 700건 초과, 7건 미만, 30자 미만 짧은 글 70% 초과, 하루 18건 이상인
+  날 6일 이상이면서 90자 이상 글 30% 미만. 고정(pin) 채널은 규칙과 최대 개수 경쟁에서 제외되지
+  않습니다. 수동 muted 채널은 계속 muted로 남고 다시 발견되지 않습니다.
+- 선택: 남은 기존 채널과 전달 출처 후보를 정규화 본문·링크 묶음·전달 원본 지문의 한계 고유
+  기여 순으로 탐욕적으로 골라 최대 30개를 채웁니다. 먼저 선택된 기존 채널이 primary,
+  나머지와 새 후보는 provisional입니다.
+- 제외된 기존 채널은 목록에서 빠지고 사유·지표와 함께 28일 재진입 금지로 기록됩니다.
+  후보 발견은 이 기간을 존중합니다. 새 후보도 한국어 게이트를 통과해야 자동 추가됩니다.
+- `rank --auto`의 모든 결정은 데이터 폴더의 `ranking-decisions.jsonl`에 한 줄씩 남습니다.
 
 ## 전달(포워드)과 중복
 

@@ -192,6 +192,25 @@ class CollectorTest(unittest.TestCase):
         self.assertLess(hangul_ratio(["Fed holds rates steady, markets rally"]), 0.1)
         self.assertIsNone(hangul_ratio(["https://example.com 123"]))
 
+    def test_korean_only_skips_non_korean_channel(self):
+        posts = make_posts(5, BASE - 100, 10, text="Fed holds rates steady, markets rally")
+        fetcher = FakeFetcher({"chan_a": posts})
+        r = collect_channel(self.store, fetcher, "chan_a", 30, BASE,
+                            korean_only=True, min_hangul_ratio=0.3)
+        self.assertEqual((r.status, r.error), ("skipped", "not_korean"))
+        self.assertEqual(self.count(), 0)
+        st = self.store.state("chan_a")
+        self.assertEqual(st["consecutive_failures"], 0)
+        self.assertIn("not_korean", st["last_error"])
+
+    def test_korean_only_allows_korean_channel(self):
+        posts = make_posts(5, BASE - 100, 10)
+        fetcher = FakeFetcher({"chan_a": posts})
+        r = collect_channel(self.store, fetcher, "chan_a", 30, BASE,
+                            korean_only=True, min_hangul_ratio=0.3)
+        self.assertEqual(r.status, "ok")
+        self.assertEqual(self.count(), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

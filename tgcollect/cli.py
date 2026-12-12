@@ -16,8 +16,10 @@ from .collector import (FAILURE_ALERT_AFTER, WORKERS, LockBusy, PageError, RunLo
                         hangul_ratio, run_collection)
 from .fetch import HttpFetcher
 from .parser import canonical_handle, epoch_to_iso
+from .ranking import (active_exclusions, append_decision_log, apply_ranking,
+                      rank_channels, render_ranking)
 from .review import render_markdown, review
-from .store import ChannelList, Store
+from .store import CHANNEL_FLAGS, ChannelList, Store
 
 KST = timezone(timedelta(hours=9))
 STALE_AFTER_SECONDS = 3 * 3600
@@ -54,6 +56,7 @@ class App:
         self.channels_path = os.path.join(home, "channels.json")
         self.db_path = os.path.join(home, "messages.sqlite3")
         self.lock_path = os.path.join(home, ".run.lock")
+        self.ranking_log_path = os.path.join(home, "ranking-decisions.jsonl")
 
     def get_fetcher(self):
         if self.fetcher is None:
@@ -162,12 +165,13 @@ def cmd_channels(app: App, args) -> int:
                          "last_error": st.get("last_error")})
         store.close()
         if args.json:
-            out({"settings": channels.settings, "channels": rows, "blocked": channels.blocked})
+            out({"settings": channels.settings, "channels": rows, "blocked": channels.blocked,
+                 "exclusions": channels.exclusions})
             return 0
         print(f"수집 중 {len(channels.active())}개 / 최대 {channels.settings['max_active']}개")
         for r in rows:
-            flags = []
-            if not r["enabled"]:
+            flags = [r.get("flag", "primary")]
+            if not r["enabled"] and r.get("flag") != "muted":
                 flags.append("중지")
             if r["pinned"]:
                 flags.append("고정")
@@ -177,6 +181,10 @@ def cmd_channels(app: App, args) -> int:
                   + (f" [{', '.join(flags)}]" if flags else "") + (f" 메모: {r['note']}" if r.get("note") else ""))
         if channels.blocked:
             print("차단: " + ", ".join(b["handle"] for b in channels.blocked))
+        barred = active_exclusions(channels, app.now())
+        if barred:
+            print("재진입 금지: " + ", ".join(
+                f"{h}({item.get('barred_until')}까지)" for h, item in sorted(barred.items())))
         return 0
 
     raw_items = list(args.handles)
@@ -212,6 +220,12 @@ def cmd_channels(app: App, args) -> int:
                 print(f"- {h}: 차단 목록에 있습니다. `channels unblock {h}` 후 다시 추가하세요.")
                 code = 1
                 continue
+            exclusion = active_exclusions(channels, app.now()).get(h)
+            if exclusion and not args.force:
+                print(f"- {h}: 자율 랭킹 제외 기간입니다 ({exclusion.get('barred_until')}까지). "
+                      "소유자가 직접 되돌리려면 --force를 붙이세요.")
+                code = 1
+                continue
             active = len(channels.active())
             replace = canonical_handle(args.replace) if args.replace else None
             if active >= channels.settings["max_active"] and not replace:
@@ -244,9 +258,12 @@ def cmd_channels(app: App, args) -> int:
                 channels.data.setdefault("removed", []).append({"handle": replace, "at": now_iso,
                                                                 "reason": f"replaced by {h}"})
                 print(f"- {replace}: 뺐습니다.")
-            channels.channels.append({"handle": h, "enabled": True, "pinned": bool(args.pin), "title": title,
+            channels.channels.append({"handle": h, "enabled": True, "pinned": bool(args.pin),
+                                      "flag": args.flag, "title": title,
                                       "note": args.note or notes.get(h) or None, "added_at": now_iso})
             channels.data["removed"] = [r for r in channels.data.get("removed", []) if r["handle"] != h]
+            channels.data["exclusions"] = [
+                r for r in channels.data.get("exclusions", []) if r.get("handle") != h]
             print(f"- {h}: 추가했습니다 ({title or '-'}). 다음 수집 때 최근 30일치를 가져옵니다.")
         channels.save()
         return code
@@ -284,7 +301,12 @@ def cmd_channels(app: App, args) -> int:
                 code = 1
                 continue
             entry["enabled"] = action == "enable"
-            print(f"- {h}: {'다시 수집합니다' if entry['enabled'] else '수집을 멈췄습니다'}.")
+            if action == "enable" and entry.get("flag") == "muted":
+                # The owner reviving a muted channel: it re-enters as provisional
+                # and must earn primary back through the ranking.
+                entry["flag"] = "provisional"
+            print(f"- {h}: {'다시 수집합니다' if entry['enabled'] else '수집을 멈췄습니다'}"
+                  + (f" [{entry.get('flag', 'primary')}]" if action == "enable" else "") + ".")
         elif action in ("pin", "unpin"):
             entry["pinned"] = action == "pin"
             print(f"- {h}: {'고정했습니다' if entry['pinned'] else '고정을 풀었습니다'}.")
@@ -452,6 +474,66 @@ def cmd_review(app: App, args) -> int:
     return 0
 
 
+def _candidate_validator(app: App, channels: ChannelList):
+    """Live public-page + Korean-only gate used identically by dry-run/auto."""
+    def validate(candidate: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            info = probe(app, candidate["handle"])
+        except PageError as exc:
+            return {"ok": False, "reason": f"probe_failed:{exc.code}",
+                    "hangul_ratio": None}
+        ratio = info["hangul_ratio"]
+        if channels.settings.get("korean_only", True) and (
+                ratio is None or ratio < channels.settings.get("min_hangul_ratio", 0.3)):
+            shown = "글 없음" if ratio is None else f"{ratio:.0%}"
+            return {"ok": False, "title": info["title"],
+                    "reason": f"korean_gate_failed:{shown}", "hangul_ratio": ratio}
+        return {"ok": True, "title": info["title"], "hangul_ratio": ratio}
+    return validate
+
+
+def cmd_rank(app: App, args) -> int:
+    """Heatseeker-style ranking.  Dry-run by default; --auto applies it."""
+    auto = bool(getattr(args, "auto", False) or getattr(args, "apply", False))
+
+    def build_and_maybe_apply():
+        channels = app.channels()
+        store = app.store()
+        try:
+            now = app.now()
+            report = rank_channels(
+                store, channels, now,
+                candidate_validator=_candidate_validator(app, channels))
+        finally:
+            store.close()
+        changes = []
+        log_path = None
+        if auto:
+            changes = apply_ranking(channels, report, now=now)
+            log_path = append_decision_log(app.ranking_log_path, report, now, mode="auto")
+        return report, changes, log_path
+
+    if auto:
+        try:
+            # Same lock as hourly collection: channel state never changes
+            # underneath a collection run.
+            with RunLock(app.lock_path):
+                report, changes, log_path = build_and_maybe_apply()
+        except LockBusy:
+            print("수집이 실행 중이라 자율 랭킹 업데이트를 건너뜁니다.")
+            return 0
+    else:
+        report, changes, log_path = build_and_maybe_apply()
+
+    if args.json:
+        out({**report, "applied": auto, "changes": changes, "log_path": log_path})
+    else:
+        print(render_ranking(report, applied=auto))
+        if auto:
+            print(f"결정 로그: {log_path}")
+    return 0
+
+
 def cmd_selftest(app: App, args) -> int:
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     suite = unittest.defaultTestLoader.discover(os.path.join(here, "tests"), top_level_dir=here)
@@ -494,6 +576,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--file", help="한 줄에 채널 하나씩 적은 파일 (# 뒤는 메모)")
     s.add_argument("--replace", help="add: 이 채널을 빼고 그 자리에 추가")
     s.add_argument("--pin", action="store_true", help="add: 고정 채널로 추가 (점검에서 제외 제안 안 함)")
+    s.add_argument("--flag", choices=list(CHANNEL_FLAGS), default="provisional",
+                   help="add: 시작 플래그 (기본 provisional — 랭킹으로 primary를 얻음)")
     s.add_argument("--note", default=None)
     s.add_argument("--reason", default=None, help="remove/block 사유")
     s.add_argument("--purge", action="store_true", help="remove/block: 저장된 글도 바로 삭제")
@@ -532,6 +616,13 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("review", help="최근 14일 기준 채널 점검과 추가 후보")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_review)
+
+    s = sub.add_parser("rank", help="Heatseeker식 14일 규칙·고유 콘텐츠 자율 랭킹 (기본 미리보기)")
+    s.add_argument("--auto", action="store_true",
+                   help="확인 없이 제외·후보 추가·플래그 변경을 적용하고 결정 로그 기록")
+    s.add_argument("--apply", action="store_true", help="--auto의 이전 이름")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_rank)
 
     s = sub.add_parser("selftest", help="내장 테스트 실행 (네트워크 없이)")
     s.set_defaults(func=cmd_selftest)

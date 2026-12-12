@@ -70,12 +70,21 @@ class FetchTestBase(unittest.TestCase):
     def environment(self, **extra):
         """A clean proxy environment that trusts the test certificate.
 
-        Both spellings of a variable would fight (the empty one wins, as with
-        urllib), so the base holds the lower-case names only and a test sets
-        whichever spelling it means to try.
+        Both spellings of a variable would fight (whichever the environment
+        lists last wins), so every spelling is set to the same value: empty
+        in the base, and a test's setting mirrored into the other case.
+        A host environment that carries e.g. NO_PROXY=127.0.0.1 must not
+        leak into the proxy tests.
         """
         env = {"https_proxy": "", "http_proxy": "", "no_proxy": "", "SSL_CERT_FILE": CERT}
         env.update(extra)
+        for name in ("https_proxy", "http_proxy", "no_proxy"):
+            if name in extra:
+                env[name.upper()] = extra[name]
+            elif name.upper() in extra:
+                env[name] = extra[name.upper()]
+            else:
+                env[name.upper()] = ""
         return mock.patch.dict(os.environ, env)
 
     def fetcher(self, **kwargs) -> HttpFetcher:

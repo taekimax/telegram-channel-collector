@@ -403,17 +403,27 @@ DEFAULT_SETTINGS = {
     "retention_days": 30,
     "korean_only": True,
     "min_hangul_ratio": 0.3,
+    # Ranking shape (tgcollect/ranking.py): Heatseeker-style 14-day rules and
+    # greedy unique-content selection up to max_active; earliest selected
+    # existing channels fill primary_limit, the rest are provisional.
+    "primary_limit": 25,
+    "provisional_limit": 5,
 }
+
+CHANNEL_FLAGS = ("primary", "provisional", "muted")
 
 
 class ChannelList:
     def __init__(self, path: str):
         self.path = path
-        self.data: Dict[str, Any] = {"version": 1, "settings": dict(DEFAULT_SETTINGS), "channels": [], "blocked": [], "removed": []}
+        self.data: Dict[str, Any] = {"version": 1, "settings": dict(DEFAULT_SETTINGS),
+                                     "channels": [], "blocked": [], "removed": [],
+                                     "exclusions": []}
         if os.path.exists(path):
             with open(path, encoding="utf-8") as fh:
                 loaded = json.load(fh)
-            self.data.update({k: v for k, v in loaded.items() if k in ("version", "channels", "blocked", "removed")})
+            self.data.update({k: v for k, v in loaded.items()
+                              if k in ("version", "channels", "blocked", "removed", "exclusions")})
             self.data["settings"] = {**DEFAULT_SETTINGS, **loaded.get("settings", {})}
         self.validate()
 
@@ -428,6 +438,10 @@ class ChannelList:
     @property
     def blocked(self) -> List[Dict[str, Any]]:
         return self.data["blocked"]
+
+    @property
+    def exclusions(self) -> List[Dict[str, Any]]:
+        return self.data.setdefault("exclusions", [])
 
     def active(self) -> List[Dict[str, Any]]:
         return [c for c in self.channels if c.get("enabled", True)]
@@ -451,9 +465,32 @@ class ChannelList:
             entry["handle"] = handle
             entry.setdefault("enabled", True)
             entry.setdefault("pinned", False)
+            # Entries written before flags existed are the curated set: primary.
+            entry.setdefault("flag", "primary")
+            if entry["flag"] not in CHANNEL_FLAGS:
+                raise ValueError(f"invalid channel flag in {self.path}: {handle} {entry['flag']!r}")
+            if entry["flag"] == "muted":
+                entry["enabled"] = False
+        exclusions = []
+        seen_exclusions = set()
+        for item in self.data.get("exclusions", []):
+            if not isinstance(item, dict):
+                raise ValueError(f"invalid exclusion in {self.path}: {item!r}")
+            handle = canonical_handle(str(item.get("handle", "")))
+            if handle is None:
+                raise ValueError(f"invalid exclusion handle in {self.path}: {item.get('handle')!r}")
+            if handle in seen_exclusions:
+                continue
+            seen_exclusions.add(handle)
+            item["handle"] = handle
+            exclusions.append(item)
+        self.data["exclusions"] = exclusions
         for key in ("max_active", "retention_days"):
             if not isinstance(self.settings[key], int) or self.settings[key] < 1:
                 raise ValueError(f"settings.{key} must be a positive integer")
+        for key in ("primary_limit", "provisional_limit"):
+            if not isinstance(self.settings[key], int) or self.settings[key] < 0:
+                raise ValueError(f"settings.{key} must be a non-negative integer")
 
     def save(self) -> None:
         self.validate()
