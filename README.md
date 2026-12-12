@@ -15,7 +15,7 @@
 mkdir -p ~/workspace/skills
 git clone https://github.com/taekimax/telegram-channel-collector ~/workspace/skills/telegram-channel-collector
 cd ~/workspace/skills/telegram-channel-collector
-python3 tgcollect.py selftest          # 네트워크 없이 내장 테스트 32개
+python3 tgcollect.py selftest          # 네트워크 없이 내장 테스트 54개
 python3 tgcollect.py probe bornlupin   # 실제 페이지 한 장을 읽어 연결과 화면 구조 확인
 python3 tgcollect.py channels add --file seeds/korean-30.txt
 python3 tgcollect.py run               # 첫 실행은 채널마다 30일치를 가져옴
@@ -33,9 +33,9 @@ python3 tgcollect.py run               # 첫 실행은 채널마다 30일치를 
 
 | 명령 | 하는 일 |
 |---|---|
-| `run` | 한 번 수집하고 30일 지난 글 삭제 |
+| `run` | 한 번 수집하고 30일 지난 글 삭제 (채널 6개씩 병렬, `--workers N`; 이미 저장한 최신 글에 닿으면 그 채널은 1페이지에서 끝) |
 | `status --strict` | 수집 상태 점검, 문제가 있으면 종료 코드 3 |
-| `recent --hours 24 [--channel a b] [--grep 단어] [--format md\|json\|jsonl]` | 저장된 글 읽기 |
+| `recent --hours 24 [--channel a b] [--grep 단어] [--dedup] [--format md\|json\|jsonl]` | 저장된 글 읽기 (`--dedup`: 같은 원본 글은 대표 1건만) |
 | `channels list / add / remove / block / pin / disable` | 채널 관리 (최대 30개) |
 | `review` | 최근 14일 기준 제외 후보와 추가 후보 |
 | `probe <채널>` | 채널 첫 페이지만 읽어 확인 (저장 안 함) |
@@ -53,6 +53,20 @@ python3 tgcollect.py run               # 첫 실행은 채널마다 30일치를 
   정렬합니다. 본문이 있는 전달만 세고, 한국어 채널만 남기며, 차단했거나 28일 안에 뺀 채널은 뺍니다.
 
 점검 결과는 제안일 뿐이고, 채널 변경은 소유자가 확인한 뒤에만 적용합니다.
+
+## 전달(포워드)과 중복
+
+텔레그램은 같은 글을 실어 나른 채널마다 한 번씩 보여 줍니다. 원본 글, 그 글의 포워드(원본 주소를
+달고 있습니다), 그리고 주소가 없는 포워드(비공개 채널·개인·봇)나 다른 채널이 손으로 옮겨 적은 글이
+모두 따로 저장됩니다. 저장은 그대로 두고(증분 수집 위치, 30일 통계, 수정 감지가 이 행들을 읽습니다)
+조회에서만 하나로 묶습니다.
+
+- 각 행은 `canonical_key`(포워드면 원본의 `<채널>/<글번호>`, 아니면 자기 주소)와 `text_hash`
+  (주소·공백·문장부호를 뺀 본문의 지문, 40자 이상만)를 함께 저장합니다. 스키마 2부터이며, 기존
+  데이터베이스는 처음 열 때 그 자리에서 올라갑니다(`ALTER TABLE` + 백필, 행 삭제 없음).
+- `recent --dedup`: 같은 `canonical_key` 또는 `text_hash` 그룹에서 ① 원본 ② 원본이 없으면 가장 먼저
+  발행된 포워드 1건만 보여 줍니다. 한 채널이 같은 문장을 두 번 올린 것은 그 채널의 발행으로 보고
+  합치지 않습니다.
 
 ## 테스트
 

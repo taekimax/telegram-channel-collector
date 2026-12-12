@@ -122,6 +122,62 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(s["pruned"], 10)
         self.assertEqual(self.count("chan_a"), 20)
 
+    def test_page_limited_channel_stops_at_known_newest_next_run(self):
+        """A channel too busy to ever cover 30 days in one walk must not walk 60 pages every hour."""
+        posts = make_posts(2000, BASE - 100, 60)
+        fetcher = FakeFetcher({"chan_a": posts})
+        r = collect_channel(self.store, fetcher, "chan_a", 30, BASE, max_pages=3)
+        self.assertEqual((r.status, r.warnings), ("partial", ["page_limit"]))
+        st = self.store.state("chan_a")
+        self.assertGreater(st["covered_since"], BASE - 30 * DAY)   # the window is still open
+        fetcher.requests.clear()
+        r2 = collect_channel(self.store, fetcher, "chan_a", 30, BASE + 3600, max_pages=3)
+        self.assertEqual((r2.status, r2.warnings, r2.pages), ("ok", [], 1))
+        self.assertEqual(len(fetcher.requests), 1)
+        # a new post still arrives on the next walk, and the walk ends at the stored edge
+        posts.extend({"id": 2000 + i, "epoch": BASE + 3600 + i, "text": "새 글"} for i in range(1, 3))
+        r3 = collect_channel(self.store, fetcher, "chan_a", 30, BASE + 7200, max_pages=3)
+        self.assertEqual((r3.new, r3.pages), (2, 1))
+
+    def test_parallel_run_writes_every_channel(self):
+        """Reading channels at the same time must leave exactly what a sequential walk leaves."""
+        channels = ChannelList(os.path.join(self.tmp.name, "channels.json"))
+        handles = ["chan_%d" % i for i in range(6)]
+        channels.channels.extend({"handle": h} for h in handles)
+        channels.validate()
+        fetcher = FakeFetcher({h: make_posts(45 + i * 10, BASE - 100, 60) for i, h in enumerate(handles)})
+        clock = Clock()
+        summary = run_collection(self.store, channels, fetcher, now=BASE, clock=clock, workers=6)
+        self.assertEqual(summary["status"], "ok")
+        self.assertEqual(summary["channels"], 6)
+        for i, h in enumerate(handles):
+            self.assertEqual(self.count(h), 45 + i * 10)
+            self.assertEqual(self.store.state(h)["consecutive_failures"], 0)
+
+        # the same work sequentially, in its own store, lands identically
+        other = Store(os.path.join(self.tmp.name, "seq.sqlite3"))
+        try:
+            seq = run_collection(other, channels, fetcher, now=BASE, clock=clock, workers=1)
+            self.assertEqual(seq["new"], summary["new"])
+            self.assertEqual(seq["pages"], summary["pages"])
+            for h in handles:
+                self.assertEqual(
+                    other.db.execute("SELECT COUNT(*) FROM messages WHERE handle=?", (h,)).fetchone()[0],
+                    self.count(h))
+        finally:
+            other.close()
+
+    def test_parallel_run_survives_a_failing_channel(self):
+        channels = ChannelList(os.path.join(self.tmp.name, "channels.json"))
+        channels.channels.extend([{"handle": "chan_a"}, {"handle": "chan_b"}])
+        channels.validate()
+        fetcher = FakeFetcher({"chan_a": make_posts(10, BASE, 60), "chan_b": make_posts(10, BASE, 60)})
+        fetcher.fail["chan_b"] = "http_429"
+        summary = run_collection(self.store, channels, fetcher, now=BASE, clock=Clock(), workers=4)
+        self.assertEqual(summary["status"], "partial")
+        self.assertEqual(summary["detail"]["chan_b"]["status"], "failed")
+        self.assertEqual(self.count("chan_a"), 10)
+
     def test_lock(self):
         path = os.path.join(self.tmp.name, ".lock")
         with RunLock(path):

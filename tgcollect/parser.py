@@ -5,7 +5,8 @@ posts are read by CSS class, the same selectors a browser would use:
 
 - post:       .tgme_widget_message[data-post="<handle>/<post_id>"]
 - time:       time[datetime] inside the post (UTC, ISO 8601)
-- text:       first .tgme_widget_message_text inside the post
+- text:       the post body .tgme_widget_message_text.js-message_text (never the
+               .js-message_reply_text quote preview above it)
 - forward:    .tgme_widget_message_forwarded_from_name (href https://t.me/<handle>/<id>)
 - photo:      .tgme_widget_message_photo_wrap
 - document:   .tgme_widget_message_document (title + size text only; never downloaded)
@@ -15,6 +16,7 @@ Attachments are recorded as flags and names. Nothing but the HTML page is fetche
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -27,6 +29,9 @@ VOID_TAGS = {
 }
 
 HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{3,64}$")
+HASH_MIN_CHARS = 40              # a shorter body is too common to identify a post by
+HASH_URL_RE = re.compile(r"https?://\S+|www\.\S+|t\.me/\S+")
+HASH_NOISE_RE = re.compile(r"[^0-9A-Za-z가-힣]")
 
 
 class ParseError(Exception):
@@ -159,6 +164,11 @@ class Post:
     def published_epoch(self) -> int:
         return iso_to_epoch(self.published_at)
 
+    @property
+    def canonical_key(self) -> str:
+        return canonical_key(self.handle, self.post_id, self.forwarded,
+                             self.forward_handle, self.forward_post_id)
+
 
 @dataclass
 class Page:
@@ -207,6 +217,45 @@ def normalize_text(raw: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+# ---------------------------------------------------------------------------
+# Identity of a post: which original it is, and what its body says
+# ---------------------------------------------------------------------------
+
+def canonical_key(handle: str, post_id: int, forwarded: bool = False,
+                  forward_handle: Optional[str] = None,
+                  forward_post_id: Optional[int] = None) -> str:
+    """The original post a row stands for, as `<channel>/<post_id>`.
+
+    A forward carries a link to the post it copied, so every forward of the same
+    original — in one channel or ten — answers with that original's address. A
+    post that is not a forward (or a forward Telegram gave no origin for: a
+    private channel, a person, a bot) stands for itself. Two rows with the same
+    key are the same 글; keeping the key on each row is what lets the stored rows
+    stay as they are (the incremental cursor and the 30-day statistics read them)
+    while a reader sees one post.
+    """
+    if forwarded and forward_handle and forward_post_id:
+        origin = canonical_handle(str(forward_handle)) or str(forward_handle).strip().lstrip("@").lower()
+        return "%s/%s" % (origin, int(forward_post_id))
+    return "%s/%s" % (handle, int(post_id))
+
+
+def text_hash(raw: str) -> Optional[str]:
+    """A fingerprint of a body, for the copies that carry no origin link.
+
+    A forward from a private channel, a person or a bot has no address to match
+    on, and channels copy each other by hand. Those posts are the same 글 when
+    their words are the same, which is what this answers: the body with its
+    addresses, spaces, line breaks and punctuation taken out, hashed to 16 hex
+    characters. A body shorter than HASH_MIN_CHARS gets no hash — '속보' or a
+    link is not distinctive, and matching two of them would hide one of them.
+    """
+    body = HASH_NOISE_RE.sub("", HASH_URL_RE.sub(" ", raw or ""))
+    if len(body) < HASH_MIN_CHARS:
+        return None
+    return hashlib.sha1(body.encode("utf-8")).hexdigest()[:16]
+
+
 def _parse_data_post(value: str) -> Tuple[str, int]:
     if "/" not in value:
         raise ParseError("preview_identity", value)
@@ -234,6 +283,38 @@ def parse_forward_origin(href: str) -> Tuple[Optional[str], Optional[int]]:
     return handle, post_id
 
 
+def message_text_el(node: Element) -> Optional[Element]:
+    """The post's own body, never the replied-to quote above it.
+
+    A t.me preview renders a reply quote as
+    `.tgme_widget_message_text.js-message_reply_text` (cut short with `…`) and the
+    post body as `.tgme_widget_message_text.js-message_text`. The quote comes first
+    in document order, so a plain class lookup returns the truncated quote. Prefer
+    the body marker and skip the quote marker; fall back to the first text element
+    that is not a quote (older pages without the js- markers).
+    """
+    fallback = None
+    for el in node.iter():
+        if not el.has_class("tgme_widget_message_text"):
+            continue
+        if el.has_class("js-message_text"):
+            return el
+        if el.has_class("js-message_reply_text") or _inside_reply_quote(el):
+            continue
+        if fallback is None:
+            fallback = el
+    return fallback
+
+
+def _inside_reply_quote(el: Element) -> bool:
+    parent = el.parent
+    while parent is not None:
+        if parent.has_class("tgme_widget_message_reply"):
+            return True
+        parent = parent.parent
+    return False
+
+
 def parse_page(html: str, expected_handle: str) -> Page:
     """Parse one preview page. Raises ParseError when a post does not belong to the channel."""
     expected = canonical_handle(expected_handle)
@@ -258,7 +339,7 @@ def parse_page(html: str, expected_handle: str) -> Page:
             raise ParseError("preview_time", f"{handle}/{post_id}")
         published_at = canonical_utc(time_el.attrs["datetime"])
 
-        text_el = node.find("tgme_widget_message_text")
+        text_el = message_text_el(node)
         text = normalize_text(text_el.raw_text()) if text_el is not None else ""
         links: List[str] = []
         if text_el is not None:

@@ -12,8 +12,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from . import __version__
-from .collector import (FAILURE_ALERT_AFTER, LockBusy, PageError, RunLock, fetch_page, hangul_ratio,
-                        run_collection)
+from .collector import (FAILURE_ALERT_AFTER, WORKERS, LockBusy, PageError, RunLock, fetch_page,
+                        hangul_ratio, run_collection)
 from .fetch import HttpFetcher
 from .parser import canonical_handle, epoch_to_iso
 from .review import render_markdown, review
@@ -82,7 +82,7 @@ def cmd_run(app: App, args) -> int:
             only = [canonical_handle(h) for h in args.channel] if args.channel else None
             summary = run_collection(store, channels, app.get_fetcher(), now=app.now(),
                                      deadline_seconds=args.deadline_minutes * 60, prune=not args.no_prune,
-                                     clock=app.clock, only=only)
+                                     clock=app.clock, only=only, workers=args.workers)
             if summary["pruned"] and datetime.fromtimestamp(app.now(), KST).hour == 4:
                 store.vacuum()
             store.close()
@@ -307,11 +307,34 @@ def cmd_probe(app: App, args) -> int:
 # reading
 # ---------------------------------------------------------------------------
 
+def parse_since(value: str) -> int:
+    """`--since` reads an ISO 8601 time: 2026-12-12T11:00:00+09:00, ...Z, or a bare
+    local time (2026-12-12 11:00, read as KST)."""
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError("--since needs a time like 2026-12-12T11:00:00+09:00")
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        raise ValueError(f"--since is not an ISO 8601 time: {value}") from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=KST)
+    return int(parsed.timestamp())
+
+
 def cmd_recent(app: App, args) -> int:
     store = app.store()
     since = app.now() - int(args.hours * 3600)
+    updated_since = None
+    if getattr(args, "since", None):
+        # an explicit cut-off wins over the rolling window: the caller knows what it saw
+        since = parse_since(args.since)
+        updated_since = epoch_to_iso(since)
     handles = [canonical_handle(h) for h in args.channel] if args.channel else None
-    rows = store.query(since, handles, args.grep, args.limit)
+    rows = store.query(since, handles, args.grep, args.limit, updated_since=updated_since,
+                       dedup=args.dedup)
     titles = {h: s.get("title") for h, s in store.all_states().items()}
     store.close()
     if args.format == "json":
@@ -434,6 +457,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("run", help="한 번 수집하고 30일 지난 글을 지움 (예약 실행용)")
     s.add_argument("--channel", nargs="*", help="이 채널들만 수집")
     s.add_argument("--deadline-minutes", type=int, default=50)
+    s.add_argument("--workers", type=int, default=WORKERS, help="동시에 읽을 채널 수 (기본 6)")
     s.add_argument("--no-prune", action="store_true")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_run)
@@ -442,6 +466,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--interval", type=int, default=3600)
     s.add_argument("--channel", nargs="*")
     s.add_argument("--deadline-minutes", type=int, default=50)
+    s.add_argument("--workers", type=int, default=WORKERS)
     s.add_argument("--no-prune", action="store_true")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_loop)
@@ -471,11 +496,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("recent", help="저장된 글 읽기")
     s.add_argument("--hours", type=float, default=24)
+    s.add_argument("--since", default=None,
+                   help="이 시각(ISO 8601, 예: 2026-12-12T11:00:00+09:00) 이후 새 글·수정된 글만. --hours보다 우선")
     s.add_argument("--channel", nargs="*")
     s.add_argument("--grep", help="본문·첨부 이름에 이 단어가 있는 글만")
     s.add_argument("--limit", type=int, default=300)
     s.add_argument("--chars", type=int, default=300, help="md 출력에서 글당 최대 글자 수")
     s.add_argument("--format", choices=["md", "json", "jsonl"], default="md")
+    s.add_argument("--dedup", action="store_true",
+                   help="같은 원본 글(포워드·복붙 포함)은 대표 1건만 — 원본 우선, 없으면 가장 먼저 발행된 글")
     s.set_defaults(func=cmd_recent)
 
     s = sub.add_parser("stats", help="저장 현황")

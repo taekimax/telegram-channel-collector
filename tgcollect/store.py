@@ -9,9 +9,9 @@ import tempfile
 import time
 from typing import Any, Dict, Iterable, List, Optional
 
-from .parser import Post, canonical_handle, epoch_to_iso
+from .parser import Post, canonical_handle, canonical_key, epoch_to_iso, text_hash
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS messages (
     forward_handle TEXT,
     forward_post_id INTEGER,
     forward_title TEXT,
+    canonical_key TEXT,
+    text_hash TEXT,
     has_photo INTEGER NOT NULL DEFAULT 0,
     has_video INTEGER NOT NULL DEFAULT 0,
     has_audio INTEGER NOT NULL DEFAULT 0,
@@ -37,7 +39,10 @@ CREATE TABLE IF NOT EXISTS messages (
     PRIMARY KEY (handle, post_id)
 );
 CREATE INDEX IF NOT EXISTS messages_time ON messages (published_epoch);
+CREATE INDEX IF NOT EXISTS idx_messages_published_at ON messages (published_at);
 CREATE INDEX IF NOT EXISTS messages_forward ON messages (forward_handle);
+-- The two identity indexes (canonical_key, text_hash) are made by Store.migrate(),
+-- after the columns are certain to exist: an older file has the table without them.
 
 CREATE TABLE IF NOT EXISTS channel_state (
     handle TEXT PRIMARY KEY,
@@ -76,18 +81,90 @@ class Store:
     def __init__(self, path: str):
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.path = path
+        # WAL lets the hourly run write while `recent`/`status` read, and keeps the
+        # commit cheap; busy_timeout makes a writer wait for the other rather than fail.
         self.db = sqlite3.connect(path, timeout=30)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.execute("PRAGMA busy_timeout=5000")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
         self.db.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
         )
+        # An older database is upgraded in place: the hourly run keeps writing this
+        # file, so nothing is dropped and no row is rewritten beyond its two keys.
+        self.migrate()
         self.db.commit()
 
     def close(self) -> None:
         self.db.close()
+
+    # -- schema -----------------------------------------------------------
+
+    KEY_COLUMNS = ("canonical_key", "text_hash")
+
+    def migrate(self) -> None:
+        """Bring a database already in use up to SCHEMA_VERSION.
+
+        Schema 2 adds the two identity columns and one index each, then fills them
+        for the rows stored before them. The columns are additive and every row
+        keeps its `(handle, post_id)`, so a half-written upgrade cannot lose a post:
+        the hourly cursor (`newest_post_id`) and the 30-day statistics still read
+        the same rows, and a run that starts mid-upgrade finds the columns there.
+        """
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(messages)")}
+        added = False
+        for name in self.KEY_COLUMNS:
+            if name not in columns:
+                try:
+                    self.db.execute("ALTER TABLE messages ADD COLUMN %s TEXT" % name)
+                    added = True
+                except sqlite3.OperationalError:
+                    pass                      # another process added it first
+        self.db.execute("CREATE INDEX IF NOT EXISTS idx_messages_canonical ON messages (canonical_key)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS idx_messages_text_hash ON messages (text_hash)")
+        row = self.db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        try:
+            version = int(row[0]) if row else 1
+        except (TypeError, ValueError):
+            version = 1
+        unfilled = self.db.execute(
+            "SELECT 1 FROM messages WHERE canonical_key IS NULL LIMIT 1").fetchone()
+        if added or version < SCHEMA_VERSION or unfilled:
+            self.backfill_keys()
+            self.db.execute(
+                "INSERT INTO meta(key, value) VALUES ('schema_version', ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(SCHEMA_VERSION),))
+        self.db.commit()
+
+    def backfill_keys(self, batch: int = 500) -> int:
+        """Fill canonical_key and text_hash for the rows stored before schema 2.
+
+        In batches, each committed on its own: the hourly run takes this file's
+        write lock between batches instead of waiting for one long transaction.
+        A NULL canonical_key is the marker of a row not done yet; text_hash stays
+        NULL for a body too short to identify a post, which is an answer, not a gap.
+        """
+        done = 0
+        while True:
+            rows = self.db.execute(
+                "SELECT handle, post_id, forwarded, forward_handle, forward_post_id, text"
+                " FROM messages WHERE canonical_key IS NULL LIMIT ?", (batch,)).fetchall()
+            if not rows:
+                return done
+            updates = [
+                (canonical_key(r["handle"], r["post_id"], bool(r["forwarded"]),
+                               r["forward_handle"], r["forward_post_id"]),
+                 text_hash(r["text"]), r["handle"], r["post_id"])
+                for r in rows
+            ]
+            self.db.executemany(
+                "UPDATE messages SET canonical_key = ?, text_hash = ? WHERE handle = ? AND post_id = ?",
+                updates)
+            self.db.commit()
+            done += len(rows)
 
     # -- messages ---------------------------------------------------------
 
@@ -100,24 +177,31 @@ class Store:
                 (post.handle, post.post_id),
             ).fetchone()
             links = json.dumps(post.links, ensure_ascii=False)
+            key = post.canonical_key
+            digest = text_hash(post.text)
             if row is None:
                 self.db.execute(
                     """INSERT INTO messages (handle, post_id, published_at, published_epoch, text, links,
                         forwarded, forward_handle, forward_post_id, forward_title, has_photo, has_video,
-                        has_audio, document_name, document_size, views, edited, first_seen_at, last_seen_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        has_audio, document_name, document_size, views, edited, first_seen_at, last_seen_at,
+                        canonical_key, text_hash)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (post.handle, post.post_id, post.published_at, post.published_epoch, post.text, links,
                      int(post.forwarded), post.forward_handle, post.forward_post_id, post.forward_title,
                      int(post.has_photo), int(post.has_video), int(post.has_audio), post.document_name,
-                     post.document_size, post.views, int(post.edited), seen_iso, seen_iso),
+                     post.document_size, post.views, int(post.edited), seen_iso, seen_iso, key, digest),
                 )
                 new += 1
             else:
                 changed = row["text"] != post.text or row["links"] != links or bool(row["edited"]) != post.edited
+                # the keys follow an edited body: a post whose text moved is no
+                # longer a copy of what the old text matched
                 self.db.execute(
-                    """UPDATE messages SET text=?, links=?, edited=?, views=?, last_seen_at=?
+                    """UPDATE messages SET text=?, links=?, edited=?, views=?, last_seen_at=?,
+                           canonical_key=?, text_hash=?
                        WHERE handle=? AND post_id=?""",
-                    (post.text, links, int(post.edited), post.views, seen_iso, post.handle, post.post_id),
+                    (post.text, links, int(post.edited), post.views, seen_iso, key, digest,
+                     post.handle, post.post_id),
                 )
                 updated += int(changed)
         self.db.commit()
@@ -187,9 +271,22 @@ class Store:
     # -- reads ------------------------------------------------------------
 
     def query(self, since_epoch: int, handles: Optional[List[str]] = None, keyword: Optional[str] = None,
-              limit: int = 500) -> List[Dict[str, Any]]:
-        sql = "SELECT * FROM messages WHERE published_epoch >= ?"
+              limit: int = 500, updated_since: Optional[str] = None,
+              dedup: bool = False) -> List[Dict[str, Any]]:
+        """Posts published since `since_epoch` — plus, when `updated_since` (an ISO stamp) is
+        given, posts first stored or edited since then, so a `--since` read also sees
+        corrections to older posts.
+
+        `dedup` answers one post per original: every forward of the same 글, and every
+        copy whose body is the same, collapse to a single row (see dedupe_rows). The
+        rows themselves stay in the file — this only changes what a reader is shown.
+        """
         args: List[Any] = [since_epoch]
+        if updated_since:
+            sql = "SELECT * FROM messages WHERE (published_epoch >= ? OR last_seen_at >= ?)"
+            args.append(updated_since)
+        else:
+            sql = "SELECT * FROM messages WHERE published_epoch >= ?"
         if handles:
             sql += " AND handle IN (%s)" % ",".join("?" * len(handles))
             args.extend(handles)
@@ -197,19 +294,104 @@ class Store:
             sql += " AND (text LIKE ? OR document_name LIKE ?)"
             args.extend([f"%{keyword}%", f"%{keyword}%"])
         sql += " ORDER BY published_epoch DESC, handle, post_id DESC LIMIT ?"
-        args.append(limit)
+        # a group of forwards can be a third of the rows read, so fetch more than
+        # asked for and cut after collapsing; without dedup this is exactly `limit`
+        args.append(min(max(limit * 2, limit + 100), 20000) if dedup else limit)
         rows = []
         for row in self.db.execute(sql, args):
             item = dict(row)
             item["links"] = json.loads(item["links"])
             item["url"] = f"https://t.me/{item['handle']}/{item['post_id']}"
             rows.append(item)
+        if dedup:
+            rows = dedupe_rows(rows)[:limit]
         return rows
 
     def counts(self) -> Dict[str, Any]:
         total = self.db.execute("SELECT COUNT(*), MIN(published_epoch), MAX(published_epoch) FROM messages").fetchone()
         per = {r[0]: r[1] for r in self.db.execute("SELECT handle, COUNT(*) FROM messages GROUP BY handle")}
         return {"messages": total[0], "oldest_epoch": total[1], "newest_epoch": total[2], "per_channel": per}
+
+
+# ---------------------------------------------------------------------------
+# One post out of many rows: the representative a reader sees
+# ---------------------------------------------------------------------------
+
+def owns_row(row: Dict[str, Any]) -> bool:
+    """Whether the row is the original its canonical key names — not a forward of it."""
+    if row.get("forwarded"):
+        return False
+    return (row.get("canonical_key") or f"{row['handle']}/{row['post_id']}") == f"{row['handle']}/{row['post_id']}"
+
+
+def _row_rank(row: Dict[str, Any]):
+    """Which row of a group speaks for it: the original, else the first published."""
+    return (0 if owns_row(row) else 1, int(row.get("published_epoch") or 0), int(row["post_id"]))
+
+
+def dedupe_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One row per post, in the order the rows arrived.
+
+    Two rows are the same 글 when they share a `canonical_key` (a forward and its
+    original, forwards of one original across channels) or a `text_hash` (a forward
+    with no origin link — a private channel, a person, a bot — and a copy typed into
+    another channel; the same words twice in one channel stay two rows, because
+    that is the channel's own voice and not a copy of somebody else's post). Of each
+    group the reader gets one row:
+
+    * the original (`forwarded = 0`, and its key is its own address), or
+    * when the original is not stored, the forward published first (`published_epoch`
+      lowest, then the lowest `post_id`).
+
+    Nothing is deleted: the archive keeps every row for the incremental cursor, the
+    30-day statistics and edit detection, and a group changes only what a read shows.
+    """
+    items = list(enumerate(rows or []))
+    if not items:
+        return []
+    parent = list(range(len(items)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+
+    by_key: Dict[str, int] = {}
+    by_hash: Dict[str, List[int]] = {}
+    for index, (_order, row) in enumerate(items):
+        key = row.get("canonical_key") or f"{row['handle']}/{row['post_id']}"
+        if key in by_key:
+            union(index, by_key[key])
+        else:
+            by_key[key] = index
+        digest = row.get("text_hash")
+        if digest:
+            by_hash.setdefault(digest, []).append(index)
+    for members in by_hash.values():
+        # Same words are the same post only when they came from somewhere else: a
+        # forward with no origin link, or a copy in another channel. One channel
+        # posting the same words twice is that channel's own voice (a re-send, a
+        # repeated footer), and hiding one of them would hide its post.
+        handles = {items[i][1]["handle"] for i in members}
+        forwarded = any(items[i][1].get("forwarded") for i in members)
+        if len(members) > 1 and (forwarded or len(handles) > 1):
+            for other in members[1:]:
+                union(members[0], other)
+    groups: Dict[int, List[int]] = {}
+    for index in range(len(items)):
+        groups.setdefault(find(index), []).append(index)
+    out = []
+    for members in groups.values():
+        best = min((items[i] for i in members), key=lambda pair: _row_rank(pair[1]))
+        out.append(best)
+    out.sort(key=lambda pair: pair[0])
+    return [row for _order, row in out]
 
 
 # ---------------------------------------------------------------------------

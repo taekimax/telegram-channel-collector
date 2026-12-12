@@ -42,6 +42,40 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(p.text, "")
         self.assertEqual(p.published_at, "2026-12-10T02:00:00Z")
 
+    def test_reply_quote_is_not_taken_for_the_body(self):
+        # t.me puts the replied-to quote (cut with ...) before the body, and both
+        # carry .tgme_widget_message_text. The body marker must win.
+        html = self.html.replace(
+            '<div class="tgme_widget_message_text js-message_text" dir="auto">반도체',
+            '<div class="tgme_widget_message_reply accent_color">'
+            '<a class="tgme_widget_message_author_name" href="https://t.me/sample_channel/99">샘플</a>'
+            '<div class="tgme_widget_message_text js-message_reply_text" dir="auto">앞 글의 인용 미리보기…</div>'
+            '</div>'
+            '<div class="tgme_widget_message_text js-message_text" dir="auto">반도체',
+        )
+        p = parse_page(html, "sample_channel").posts[0]
+        self.assertEqual(p.text, "반도체 업황 점검\nHBM 공급 부족이 이어집니다. 보고서")
+        self.assertEqual(p.links, ["https://example.com/report?id=1"])
+
+    def test_quote_alone_is_not_the_body(self):
+        html = self.html.replace(
+            '<div class="tgme_widget_message_text js-message_text" dir="auto">수출 데이터 요약: 12월 1~10일 반도체 수출 증가</div>',
+            '<div class="tgme_widget_message_reply">'
+            '<div class="tgme_widget_message_text js-message_reply_text">원문 인용…</div></div>',
+        )
+        p = parse_page(html, "sample_channel").posts[1]
+        self.assertEqual(p.text, "")
+
+    def test_quote_container_without_js_markers_is_skipped(self):
+        html = self.html.replace(
+            '<div class="tgme_widget_message_text js-message_text" dir="auto">반도체',
+            '<div class="tgme_widget_message_reply">'
+            '<div class="tgme_widget_message_text" dir="auto">옛 형식 인용…</div></div>'
+            '<div class="tgme_widget_message_text" dir="auto">반도체',
+        )
+        p = parse_page(html, "sample_channel").posts[0]
+        self.assertEqual(p.text, "반도체 업황 점검\nHBM 공급 부족이 이어집니다. 보고서")
+
     def test_script_content_ignored(self):
         page = parse_page(self.html, "sample_channel")
         self.assertNotIn("evil", [p.handle for p in page.posts])

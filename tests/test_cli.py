@@ -91,6 +91,31 @@ class CliTest(unittest.TestCase):
         self.assertEqual(store.db.execute("SELECT COUNT(*) FROM messages WHERE handle='ko_two'").fetchone()[0], 0)
         store.close()
 
+    def test_recent_since_reads_only_new_posts(self):
+        from tgcollect.parser import epoch_to_iso
+        self.cli("channels", "add", "ko_one")
+        self.assertEqual(self.cli("run")[0], 0)
+        cut = BASE - 3 * 3600
+        code, text = self.cli("recent", "--since", epoch_to_iso(cut), "--format", "json")
+        self.assertEqual(code, 0, text)
+        rows = json.loads(text)
+        self.assertTrue(rows)
+        self.assertEqual(rows[0]["post_id"], 30)                 # newest first
+        # a post published after the cut is there …
+        self.assertTrue(any(r["published_epoch"] >= cut for r in rows), rows[:1])
+        # … and so is one just collected/edited since then (that is the point of --since)
+        self.assertTrue(all(r["published_epoch"] >= cut or r["last_seen_at"] >= epoch_to_iso(cut)
+                            for r in rows), rows[:1])
+        # without an update window (the plain --hours read) only published time counts
+        store = Store(self.app.db_path)
+        older = store.query(cut)
+        store.close()
+        self.assertTrue(all(r["published_epoch"] >= cut for r in older), older[:1])
+        code, text = self.cli("recent", "--since", epoch_to_iso(BASE + 3600), "--format", "json")
+        self.assertEqual(json.loads(text), [])
+        code, _text = self.cli("recent", "--since", "not-a-time")
+        self.assertEqual(code, 1)
+
     def test_failing_channel_reported(self):
         self.cli("channels", "add", "ko_one", "ko_two")
         self.fetcher.fail["ko_two"] = "http_404"

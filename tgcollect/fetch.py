@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -60,15 +61,24 @@ def _ssl_context() -> ssl.SSLContext:
 
 
 class HttpFetcher:
-    """Sequential, polite fetcher: one request at a time, `interval` seconds apart."""
+    """Polite fetcher: requests to t.me start at least `interval` seconds apart.
 
-    def __init__(self, timeout: float = 20.0, interval: float = 1.0, retries: int = 1,
+    Several channels are read at once (one thread each), so the gap is kept by a
+    lock around the start time: the threads queue for their turn instead of all
+    hitting Telegram together. The interval is the whole host's pacing, not one
+    per channel; at the default 0.25 s the collector asks for at most 4 pages a
+    second, well inside what the public preview pages tolerate, while a day of
+    30 channels finishes in well under a minute.
+    """
+
+    def __init__(self, timeout: float = 20.0, interval: float = 0.25, retries: int = 1,
                  sleep: Callable[[float], None] = time.sleep):
         self.timeout = timeout
         self.interval = interval
         self.retries = retries
         self.sleep = sleep
         self._last = 0.0
+        self._pace = threading.Lock()
         self._opener = urllib.request.build_opener(
             urllib.request.ProxyHandler(),  # reads *_proxy environment variables
             urllib.request.HTTPSHandler(context=_ssl_context()),
@@ -80,10 +90,11 @@ class HttpFetcher:
             raise FetchError("url_not_allowed", url)
         attempt = 0
         while True:
-            wait = self.interval - (time.monotonic() - self._last)
-            if wait > 0:
-                self.sleep(wait)
-            self._last = time.monotonic()
+            with self._pace:
+                wait = self.interval - (time.monotonic() - self._last)
+                if wait > 0:
+                    self.sleep(wait)
+                self._last = time.monotonic()
             try:
                 return self._get_once(url)
             except FetchError as exc:
