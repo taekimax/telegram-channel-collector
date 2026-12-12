@@ -1,0 +1,6 @@
+# Kept channels: exempt from the ranking rules and from cap eviction on every
+# install, so autonomous ranking behaves the same across agents and VMs.
+# One handle per line, # starts a comment. To un-keep a channel, remove its
+# line here (a local `channels unpin` does not override this list).
+hanachina            # 하나 중국/신흥국 전략 김경환 — kept above the volume cap
+darthacking          # AWAKE 실시간 주식 공시 정리 — kept above the volume cap

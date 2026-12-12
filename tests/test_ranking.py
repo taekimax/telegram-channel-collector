@@ -140,6 +140,24 @@ class RankingTest(unittest.TestCase):
         self.assertNotIn("paused_one", report["proposed"])
         self.assertNotIn("muted_one", [c["handle"] for c in report["candidates"]])
 
+    def test_repo_kept_list_pins_without_local_pin(self):
+        # seeds/kept.txt channels are pinned on every install, even when
+        # channels.json has no local pin (same ranking across agents/VMs).
+        self.channels.settings["max_active"] = 2
+        self.channels.settings["primary_limit"] = 1
+        self.add_channel("kept_loud")
+        self.add_channel("good")
+        self.complete("kept_loud", "good")
+        self.add_posts("kept_loud", 701, spacing=900)   # over the volume cap
+        self.add_posts("good", 10)
+        report = rank_channels(self.store, self.channels, BASE, kept={"kept_loud"})
+        self.assertEqual([s["handle"] for s in report["selected"]],
+                         ["kept_loud", "good"])
+        kept_row = next(r for r in report["existing"] if r["handle"] == "kept_loud")
+        self.assertIn("volume_exceeded", [f["code"] for f in kept_row["rule_failures"]])
+        self.assertTrue(kept_row["rule_exempt"])
+        self.assertEqual(report["drops"], [])
+
     def test_greedy_unique_content_beats_duplicate_volume(self):
         self.channels.settings["max_active"] = 2
         self.channels.settings["primary_limit"] = 1

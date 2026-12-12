@@ -114,6 +114,8 @@ owner-authorized exception described below; do not improvise other unattended ch
   `unblock` reverses it.
 - `tgc channels pin <ch>` marks a kept channel: autonomous ranking never drops it for a rule
   failure or cap eviction. `disable`/`enable` pauses and resumes a channel without removing it.
+  Kept channels also ship with the repo in `seeds/kept.txt`, pinned on every install so ranking
+  behaves the same across agents and VMs; a local pin adds to that list.
 - A manually muted flag is sticky. Autonomous ranking never scores, selects, or rediscovers it.
   A manually disabled channel is likewise left untouched and does not consume an active slot.
 - `--skip-check` skips the live and Korean checks; use it only when the owner says so.

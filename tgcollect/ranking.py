@@ -9,6 +9,8 @@ production).  Every decision is based on the last 14 *completed* KST days:
   characters.  Content-shape rules require complete window coverage; an
   observed volume over 700 is conclusive even when coverage is incomplete.
 * Pinned ("kept") channels are exempt from the rules and from cap eviction.
+  Kept handles ship with the repo in ``seeds/kept.txt`` so every install
+  ranks the same way; a local pin in ``channels.json`` adds to that list.
 * Manually muted channels are sticky: they are never scored, selected, or
   rediscovered.  Manually disabled channels are likewise left untouched.
   Blocked channels are never candidates.
@@ -315,9 +317,31 @@ def _selection_key(item: Dict[str, Any], marginal: int) -> Tuple[Any, ...]:
             item["handle"])
 
 
+def kept_handles() -> Set[str]:
+    """Repo-level kept channels from ``seeds/kept.txt`` (may be absent).
+
+    These are pinned on every install, so autonomous ranking behaves the
+    same across agents and VMs without depending on local ``channels.json``
+    state. One handle per line; ``#`` starts a comment.
+    """
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "seeds", "kept.txt")
+    handles: Set[str] = set()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                handle = canonical_handle(line.split("#", 1)[0].strip())
+                if handle:
+                    handles.add(handle)
+    except OSError:
+        pass
+    return handles
+
+
 def rank_channels(store: Store, channels: ChannelList, now: int,
                   days: int = OBSERVATION_DAYS,
-                  candidate_validator: Optional[CandidateValidator] = None) -> Dict[str, Any]:
+                  candidate_validator: Optional[CandidateValidator] = None,
+                  kept: Optional[Set[str]] = None) -> Dict[str, Any]:
     """Build the exact autonomous-update plan.  Changes no stored state.
 
     ``candidate_validator`` is called only when greedy selection reaches a
@@ -333,6 +357,7 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
     win = observation_window(now, days)
     cap = int(channels.settings.get("max_active", 30))
     primary_limit = int(channels.settings.get("primary_limit", 25))
+    kept = kept_handles() if kept is None else kept
     states = store.all_states()
     rows = store.db.execute(
         "SELECT handle, post_id, published_epoch, text, links, forwarded, "
@@ -366,10 +391,10 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
             "title": states.get(handle, {}).get("title") or entry.get("title"),
             "flag_now": entry.get("flag", "primary"),
             "enabled_now": bool(entry.get("enabled", True)),
-            "pinned": bool(entry.get("pinned")),
+            "pinned": bool(entry.get("pinned")) or handle in kept,
             "metrics": metrics,
             "rule_failures": failures,
-            "rule_exempt": bool(entry.get("pinned")),
+            "rule_exempt": bool(entry.get("pinned")) or handle in kept,
             "fingerprints": fingerprints,
         }
 
