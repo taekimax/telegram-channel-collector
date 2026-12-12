@@ -28,8 +28,16 @@ list and settings) and `messages.sqlite3` (posts). Keep these files when updatin
 ## Network
 
 The machine must be allowed to reach `t.me` over HTTPS. If the environment asks for approval per site,
-the owner should allow `t.me` permanently; otherwise unattended hourly runs will stall. Proxy settings
-in `HTTPS_PROXY` and a CA bundle in `SSL_CERT_FILE` are honoured.
+the owner should allow `t.me` permanently; otherwise unattended hourly runs will stall.
+
+Proxy settings in `HTTPS_PROXY` or `https_proxy` are honoured as a CONNECT tunnel; a proxy URL with
+`user:password` sends `Proxy-Authorization`, and `NO_PROXY` keeps the hosts it lists direct. A CA bundle
+in `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` is honoured (needed when the proxy inspects TLS).
+
+Each worker keeps its connection open between pages (HTTP keep-alive). A connection the server or proxy
+closed while it sat idle, and a page that stops short of its `Content-Length`, are dropped and the page
+is asked for once more on a fresh connection; a channel shows `network` or `truncated` only when that
+retry fails too.
 
 ## First-time setup
 
@@ -60,8 +68,10 @@ than 30 days.
 A run reads several channels at once (`--workers`, default 6) while the daily run's requests to `t.me`
 stay paced (`HttpFetcher` keeps at least 0.25 s between two of them, and a channel's own pages 0.5 s
 apart), and it stops a channel as soon as a page reaches the newest post it already stored — so an
-hourly run is one page per channel, not a walk back through the whole 30 days. A day of 30 channels
-finishes in about ten seconds; `--workers 1` gives the old one-at-a-time walk if ever needed.
+hourly run is one page per channel, not a walk back through the whole 30 days. Pages travel over the
+worker's kept-open connection, so the first run's 30 days of history costs one TLS handshake per worker
+instead of one per page. A day of 30 channels finishes in about ten seconds; `--workers 1` gives the
+old one-at-a-time walk if ever needed.
 
 ## Reading posts
 

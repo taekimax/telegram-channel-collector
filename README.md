@@ -15,7 +15,7 @@
 mkdir -p ~/workspace/skills
 git clone https://github.com/taekimax/telegram-channel-collector ~/workspace/skills/telegram-channel-collector
 cd ~/workspace/skills/telegram-channel-collector
-python3 tgcollect.py selftest          # 네트워크 없이 내장 테스트 54개
+python3 tgcollect.py selftest          # 네트워크 없이 내장 테스트 79개
 python3 tgcollect.py probe bornlupin   # 실제 페이지 한 장을 읽어 연결과 화면 구조 확인
 python3 tgcollect.py channels add --file seeds/korean-30.txt
 python3 tgcollect.py run               # 첫 실행은 채널마다 30일치를 가져옴
@@ -27,6 +27,16 @@ python3 tgcollect.py run               # 첫 실행은 채널마다 30일치를 
 
 `t.me` 접속을 허용해야 합니다. 사이트마다 승인을 받는 환경이면 `t.me`를 "항상 허용"으로 두어야
 예약 실행이 멈추지 않습니다.
+
+프록시는 `HTTPS_PROXY` / `https_proxy`를 CONNECT 터널로 씁니다(주소에 `user:password`가 있으면
+`Proxy-Authorization`을 보냅니다). `NO_PROXY`에 적힌 호스트는 직접 연결하고, `SSL_CERT_FILE` /
+`REQUESTS_CA_BUNDLE`의 CA 번들을 신뢰합니다(프록시가 TLS를 들여다보는 환경에서 필요).
+
+워커 스레드는 페이지 사이에 연결을 닫지 않고 이어서 씁니다(HTTP keep-alive). 그래서 첫 실행으로 30일치를
+거슬러 올라갈 때 TLS 핸드셰이크가 페이지마다가 아니라 워커마다 한 번씩만 듭니다(8페이지 기준 페이지당
+1.03초 → 0.32초). 서버나 프록시가 놀고 있던 연결을 끊었거나 본문이 `Content-Length`보다 짧게 끝나면 그
+연결을 버리고 새 연결로 한 번 더 요청하며, 그 재시도까지 실패해야 채널에 `network` / `truncated`가
+남습니다.
 
 ## 매시간 실행
 
@@ -80,4 +90,7 @@ python3 -m unittest discover -s tests -t .
 ```
 
 테스트는 실제 텔레그램에 접속하지 않고, 텔레그램 미리보기 페이지 구조를 본뜬 HTML로 돌아갑니다.
+`tests/test_fetch.py`는 루프백(127.0.0.1)에 HTTPS 서버와 CONNECT 프록시를 띄워 연결 재사용·프록시 터널·
+끊김 재시도를 실제 소켓으로 확인합니다(테스트용 인증서는 `openssl` 명령으로 만들며, 없으면 이 테스트만
+건너뜁니다).
 텔레그램이 페이지 구조를 바꾸면 수집이 `preview_empty_unverified` 같은 오류로 멈추고 `status`에 드러납니다.
