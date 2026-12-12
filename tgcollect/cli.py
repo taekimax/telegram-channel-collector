@@ -24,9 +24,22 @@ STALE_AFTER_SECONDS = 3 * 3600
 
 
 def default_home() -> str:
+    """The data folder: $TGCOLLECT_HOME, or `data/telegram-channel-collector` in
+    the workspace this repo is installed into.
+
+    Installed as a skill (`<workspace>/skills/telegram-channel-collector`), the
+    workspace is the folder two levels above this file, so the collector's data
+    lands beside the skills folder without naming a home directory or a user. A
+    checkout somewhere else keeps its data in the same place it always has.
+    """
     env = os.environ.get("TGCOLLECT_HOME")
     if env:
         return os.path.expanduser(env)
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # …/skills/telegram-channel-collector
+    skills = os.path.dirname(repo)
+    workspace = os.path.dirname(skills)
+    if os.path.basename(skills) == "skills" and os.path.isdir(workspace):
+        return os.path.join(workspace, "data", "telegram-channel-collector")
     workspace = os.path.expanduser("~/workspace")
     if os.path.isdir(workspace):
         return os.path.join(workspace, "data", "telegram-channel-collector")
@@ -451,7 +464,7 @@ def cmd_selftest(app: App, args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tgcollect", description="공개 텔레그램 채널 수집기 (t.me/s 미리보기)")
     p.add_argument("--version", action="version", version=__version__)
-    p.add_argument("--home", default=None, help="데이터 폴더 (기본: $TGCOLLECT_HOME 또는 ~/workspace/data/...)")
+    p.add_argument("--home", default=None, help="데이터 폴더 (기본: $TGCOLLECT_HOME 또는 <워크스페이스>/data/telegram-channel-collector)")
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("run", help="한 번 수집하고 30일 지난 글을 지움 (예약 실행용)")

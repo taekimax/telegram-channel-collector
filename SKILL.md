@@ -13,12 +13,15 @@ It cannot read private channels (`t.me/c/...` or invite links).
 Run every command from anywhere as:
 
 ```bash
-python3 ~/workspace/skills/telegram-channel-collector/tgcollect.py <command>
+python3 <this folder>/tgcollect.py <command>          # e.g. <workspace>/skills/telegram-channel-collector/tgcollect.py
 ```
 
-(Adjust the path if this folder is installed elsewhere. Below, `tgc` stands for that whole command.)
+(Below, `tgc` stands for that whole command.)
 
-Data lives in `$TGCOLLECT_HOME`, or `~/workspace/data/telegram-channel-collector` when `~/workspace`
+Data lives in `$TGCOLLECT_HOME`. Without it the tool keeps its data in `data/telegram-channel-collector`
+inside the workspace it is installed into — the folder two levels above this one, so
+`<workspace>/skills/telegram-channel-collector` stores in `<workspace>/data/telegram-channel-collector` — and,
+when it is not installed under a `skills/` folder, in `~/workspace/data/telegram-channel-collector` if that
 exists, otherwise `~/.local/share/telegram-channel-collector`. It holds `channels.json` (the channel
 list and settings) and `messages.sqlite3` (posts). Keep these files when updating the tool.
 

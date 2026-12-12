@@ -21,6 +21,10 @@ python3 tgcollect.py channels add --file seeds/korean-30.txt
 python3 tgcollect.py run               # 첫 실행은 채널마다 30일치를 가져옴
 ```
 
+다른 곳에 설치해도 됩니다. 데이터 위치는 설치 위치에서 정해집니다: `$TGCOLLECT_HOME`이 있으면 그곳,
+없으면 이 저장소가 들어 있는 워크스페이스의 `data/telegram-channel-collector`(예: `~/workspace/skills/…`에
+설치했으면 `~/workspace/data/…`)입니다. 실행 경로를 옮겨 적을 필요는 없습니다.
+
 `t.me` 접속을 허용해야 합니다. 사이트마다 승인을 받는 환경이면 `t.me`를 "항상 허용"으로 두어야
 예약 실행이 멈추지 않습니다.
 
@@ -40,8 +44,9 @@ python3 tgcollect.py run               # 첫 실행은 채널마다 30일치를 
 | `review` | 최근 14일 기준 제외 후보와 추가 후보 |
 | `probe <채널>` | 채널 첫 페이지만 읽어 확인 (저장 안 함) |
 
-데이터는 `~/workspace/data/telegram-channel-collector/`(또는 `$TGCOLLECT_HOME`)에
-`channels.json`과 `messages.sqlite3`로 저장됩니다. 도구를 업데이트해도 이 폴더는 그대로 둡니다.
+데이터는 `$TGCOLLECT_HOME`, 없으면 이 저장소가 들어 있는 워크스페이스의
+`data/telegram-channel-collector/`에 `channels.json`과 `messages.sqlite3`로 저장됩니다. 도구를 업데이트해도
+이 폴더는 그대로 둡니다.
 
 ## 채널 점검 기준
 
