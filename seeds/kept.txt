@@ -2,6 +2,9 @@
 # install, so autonomous ranking behaves the same across agents and VMs.
 # One handle per line, # starts a comment. To un-keep a channel, remove its
 # line here (a local `channels unpin` does not override this list).
+# A fresh install adds this file as well as the general seed list
+# (`channels add --file seeds/kept.txt`): a kept channel not in channels.json
+# is never collected, and ranking never adds one by itself.
 # Removal rule (owner 2026-12-13): a kept channel is removed only when it is
 # inactive — every conditional kept channel below 50 messages in 7 days
 # (one unified threshold, no per-group split). Volume caps and

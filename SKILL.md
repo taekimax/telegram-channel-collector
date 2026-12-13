@@ -49,7 +49,11 @@ retry fails too.
    that the machine can reach Telegram and that the page layout is still understood.
 3. Add channels: `tgc channels add --file <list.txt>` or `tgc channels add <ch1> <ch2> ...`.
    Each channel is checked live: it must have a public preview page and mostly Korean text.
-   `seeds/korean-52.txt` in this folder is the single seed list (50 general + 2 kept).
+   `seeds/korean-52.txt` in this folder is the general seed list (50 general + 2 kept at the
+   time it was written). The kept channels in `seeds/kept.txt` are pinned only when they are
+   in the list, so a fresh install adds both files (`--file seeds/korean-52.txt` then
+   `--file seeds/kept.txt`; the comments after `#` become the channel notes) to collect the
+   same 15 kept channels as every other VM.
 4. `tgc run` collects the last 30 days for every channel. The first run takes a few minutes.
 5. Set up the hourly schedule (next section), then check `tgc status` after the next hour.
 
