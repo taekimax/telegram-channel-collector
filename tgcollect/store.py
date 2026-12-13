@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from .parser import Post, canonical_handle, canonical_key, epoch_to_iso, text_hash
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
@@ -41,8 +41,9 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_time ON messages (published_epoch);
 CREATE INDEX IF NOT EXISTS idx_messages_published_at ON messages (published_at);
 CREATE INDEX IF NOT EXISTS messages_forward ON messages (forward_handle);
--- The two identity indexes (canonical_key, text_hash) are made by Store.migrate(),
--- after the columns are certain to exist: an older file has the table without them.
+-- The columns added after schema 1 (canonical_key, text_hash, media_json, hidden)
+-- and the two identity indexes are made by Store.migrate(), so an older file has
+-- the table without them until it is opened once.
 
 CREATE TABLE IF NOT EXISTS channel_state (
     handle TEXT PRIMARY KEY,
@@ -77,6 +78,16 @@ def now_epoch() -> int:
     return int(time.time())
 
 
+def _stored_media(media_json: Optional[str]) -> bool:
+    """Whether a stored media_json holds at least one item worth keeping."""
+    if not media_json:
+        return False
+    try:
+        return bool(json.loads(media_json))
+    except ValueError:
+        return True                     # unreadable, but not ours to erase
+
+
 class Store:
     def __init__(self, path: str):
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -103,23 +114,34 @@ class Store:
 
     # -- schema -----------------------------------------------------------
 
-    KEY_COLUMNS = ("canonical_key", "text_hash")
+    # Columns added after schema 1, with the type each is added as. media_json is
+    # nullable on purpose: NULL is a row stored before media extraction (its media
+    # are unknown until the post is read again), '[]' is a post read since and
+    # found to have none. hidden defaults to 0 for those older rows the same way.
+    ADDED_COLUMNS = {
+        "canonical_key": "TEXT",
+        "text_hash": "TEXT",
+        "media_json": "TEXT",
+        "hidden": "INTEGER NOT NULL DEFAULT 0",
+    }
 
     def migrate(self) -> None:
         """Bring a database already in use up to SCHEMA_VERSION.
 
         Schema 2 adds the two identity columns and one index each, then fills them
-        for the rows stored before them. The columns are additive and every row
+        for the rows stored before them. Schema 3 adds media_json and hidden; the
+        rows already stored keep NULL / 0 there until a later run reads their page
+        again and upsert_posts fills them in. The columns are additive and every row
         keeps its `(handle, post_id)`, so a half-written upgrade cannot lose a post:
         the hourly cursor (`newest_post_id`) and the 30-day statistics still read
         the same rows, and a run that starts mid-upgrade finds the columns there.
         """
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(messages)")}
         added = False
-        for name in self.KEY_COLUMNS:
+        for name, decl in self.ADDED_COLUMNS.items():
             if name not in columns:
                 try:
-                    self.db.execute("ALTER TABLE messages ADD COLUMN %s TEXT" % name)
+                    self.db.execute("ALTER TABLE messages ADD COLUMN %s %s" % (name, decl))
                     added = True
                 except sqlite3.OperationalError:
                     pass                      # another process added it first
@@ -173,10 +195,12 @@ class Store:
         seen_iso = epoch_to_iso(seen_at)
         for post in posts:
             row = self.db.execute(
-                "SELECT text, links, edited, views FROM messages WHERE handle=? AND post_id=?",
+                "SELECT text, links, edited, views, has_photo, has_video, media_json, hidden"
+                " FROM messages WHERE handle=? AND post_id=?",
                 (post.handle, post.post_id),
             ).fetchone()
             links = json.dumps(post.links, ensure_ascii=False)
+            media_json = json.dumps(post.media, ensure_ascii=False)
             key = post.canonical_key
             digest = text_hash(post.text)
             if row is None:
@@ -184,24 +208,44 @@ class Store:
                     """INSERT INTO messages (handle, post_id, published_at, published_epoch, text, links,
                         forwarded, forward_handle, forward_post_id, forward_title, has_photo, has_video,
                         has_audio, document_name, document_size, views, edited, first_seen_at, last_seen_at,
-                        canonical_key, text_hash)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        canonical_key, text_hash, media_json, hidden)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (post.handle, post.post_id, post.published_at, post.published_epoch, post.text, links,
                      int(post.forwarded), post.forward_handle, post.forward_post_id, post.forward_title,
                      int(post.has_photo), int(post.has_video), int(post.has_audio), post.document_name,
-                     post.document_size, post.views, int(post.edited), seen_iso, seen_iso, key, digest),
+                     post.document_size, post.views, int(post.edited), seen_iso, seen_iso, key, digest,
+                     media_json, int(post.hidden)),
                 )
                 new += 1
             else:
                 changed = row["text"] != post.text or row["links"] != links or bool(row["edited"]) != post.edited
+                # Media follow the newest reading of the page — that is how a row
+                # stored before schema 3 (media_json NULL) gains its media, and how
+                # an edited post's new photo replaces the old one. The one thing a
+                # re-read must not do is erase media it failed to see: an empty
+                # parse over a stored non-empty list keeps the stored list, and
+                # hidden/has_photo/has_video stay with it, since they describe
+                # that same media. An empty parse over NULL or '[]' is recorded
+                # as '[]' — the post has now been read and has no media.
+                keep_stored = not post.media and _stored_media(row["media_json"])
+                if keep_stored:
+                    media_json = row["media_json"]
+                    hidden = row["hidden"]
+                    has_photo = row["has_photo"]
+                    has_video = row["has_video"]
+                else:
+                    hidden = int(post.hidden)
+                    has_photo = int(post.has_photo)
+                    has_video = int(post.has_video)
                 # the keys follow an edited body: a post whose text moved is no
                 # longer a copy of what the old text matched
                 self.db.execute(
                     """UPDATE messages SET text=?, links=?, edited=?, views=?, last_seen_at=?,
-                           canonical_key=?, text_hash=?
+                           canonical_key=?, text_hash=?, media_json=?, hidden=?,
+                           has_photo=?, has_video=?
                        WHERE handle=? AND post_id=?""",
                     (post.text, links, int(post.edited), post.views, seen_iso, key, digest,
-                     post.handle, post.post_id),
+                     media_json, hidden, has_photo, has_video, post.handle, post.post_id),
                 )
                 updated += int(changed)
         self.db.commit()
@@ -301,6 +345,9 @@ class Store:
         for row in self.db.execute(sql, args):
             item = dict(row)
             item["links"] = json.loads(item["links"])
+            # media_json stays as stored (NULL = stored before schema 3, media
+            # not read yet); media is the same list decoded, [] when there is none.
+            item["media"] = json.loads(item["media_json"]) if item.get("media_json") else []
             item["url"] = f"https://t.me/{item['handle']}/{item['post_id']}"
             rows.append(item)
         if dedup:

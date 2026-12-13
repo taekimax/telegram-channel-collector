@@ -8,10 +8,25 @@ posts are read by CSS class, the same selectors a browser would use:
 - text:       the post body .tgme_widget_message_text.js-message_text (never the
                .js-message_reply_text quote preview above it)
 - forward:    .tgme_widget_message_forwarded_from_name (href https://t.me/<handle>/<id>)
-- photo:      .tgme_widget_message_photo_wrap
+- photo:      .tgme_widget_message_photo_wrap (the CDN address in its
+               `background-image`; an album is a .tgme_widget_message_grouped_wrap
+               holding one photo wrap per photo, in album order)
+- video:      .tgme_widget_message_video_player — the <video> `src` when Telegram
+               offers playback, the .tgme_widget_message_video_thumb
+               `background-image` as poster, .message_video_duration as the
+               duration text. A player with no <video> (e.g. "Media is too big")
+               keeps poster and duration with a null url. A <video> that is
+               autoplay+muted+loop is a GIF.
+- link image: .tgme_widget_message_link_preview holding a .link_preview_image
+               or .link_preview_right_image `background-image`
 - document:   .tgme_widget_message_document (title + size text only; never downloaded)
+- hidden:     a post with no body and no media, only the
+               .message_media_not_supported_wrap placeholder ("Please open
+               Telegram to view this post")
 
-Attachments are recorded as flags and names. Nothing but the HTML page is fetched.
+Media are recorded as the addresses Telegram already put in the page (`Post.media`,
+in document order); the files themselves are never fetched. Nothing but the HTML
+page is fetched.
 """
 
 from __future__ import annotations
@@ -21,7 +36,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from html.parser import HTMLParser
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 VOID_TAGS = {
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
@@ -155,6 +170,16 @@ class Post:
     document_size: Optional[str] = None
     views: Optional[str] = None
     edited: bool = False
+    # Addresses only, in document order. Each item is one of:
+    #   {"type": "photo", "url": <CDN address>}          (an album: one per photo)
+    #   {"type": "link_preview", "url": <address>}
+    #   {"type": "video", "url": <mp4 address or None>, "poster": ..., "duration": ...}
+    #   {"type": "gif", "url": <mp4 address>, "poster": ...}
+    # poster/duration appear only when the page carries them; duration is the
+    # page's own text ("0:42"). A video with no playback address has url None.
+    media: List[Dict[str, Any]] = field(default_factory=list)
+    # No body and no media, only Telegram's "open Telegram to view" placeholder.
+    hidden: bool = False
 
     @property
     def url(self) -> str:
@@ -307,12 +332,125 @@ def message_text_el(node: Element) -> Optional[Element]:
 
 
 def _inside_reply_quote(el: Element) -> bool:
+    return _has_ancestor(el, "tgme_widget_message_reply")
+
+
+def _has_ancestor(el: Element, cls: str) -> bool:
     parent = el.parent
     while parent is not None:
-        if parent.has_class("tgme_widget_message_reply"):
+        if parent.has_class(cls):
             return True
         parent = parent.parent
     return False
+
+
+# ---------------------------------------------------------------------------
+# Media addresses: what the page already carries, never downloaded
+# ---------------------------------------------------------------------------
+
+BACKGROUND_IMAGE_RE = re.compile(
+    r"background-image\s*:\s*url\(\s*(['\"]?)(.*?)\1\s*\)", re.IGNORECASE)
+
+
+def _background_image(el: Optional[Element]) -> Optional[str]:
+    """The address in an element's `background-image:url('...')`, or None."""
+    if el is None:
+        return None
+    match = BACKGROUND_IMAGE_RE.search(el.attrs.get("style", ""))
+    if not match:
+        return None
+    url = match.group(2).strip()
+    if url.startswith("//"):
+        url = "https:" + url
+    if url.startswith(("https://", "http://")):
+        return url
+    return None
+
+
+def _video_item(container: Element, video_el: Optional[Element]) -> Dict[str, Any]:
+    """One video/GIF item from a player (or a bare <video> and its wrapper).
+
+    The poster is the <video poster> when present, else the player's thumb
+    background image — the shape t.me actually serves. A player Telegram gave
+    no <video> at all ("Media is too big") still yields an item, with url None,
+    so a reader can show the poster and duration. autoplay+muted+loop together
+    are how a GIF is served; any one of them alone is still a video.
+    """
+    url = None
+    poster = None
+    is_gif = False
+    if video_el is not None:
+        url = (video_el.attrs.get("src") or "").strip() or None
+        if url is None:
+            source = video_el.find(tag="source")
+            if source is not None:
+                url = (source.attrs.get("src") or "").strip() or None
+        poster = (video_el.attrs.get("poster") or "").strip() or None
+        is_gif = url is not None and all(
+            name in video_el.attrs for name in ("autoplay", "muted", "loop"))
+    if poster is None:
+        poster = _background_image(container.find("tgme_widget_message_video_thumb"))
+    item: Dict[str, Any] = {"type": "gif" if is_gif else "video", "url": url}
+    if poster:
+        item["poster"] = poster
+    if not is_gif:
+        duration_el = container.find("message_video_duration")
+        duration = normalize_text(duration_el.raw_text()) if duration_el is not None else ""
+        if not duration and video_el is not None:
+            duration = (video_el.attrs.get("data-duration") or "").strip()
+        if duration:
+            item["duration"] = duration
+    return item
+
+
+def extract_media(node: Element) -> List[Dict[str, Any]]:
+    """The post's media addresses, in document order.
+
+    Walking the tree once keeps an album's photos in album order and a link
+    preview after the body it belongs to. The replied-to quote is skipped (its
+    thumbnail is the quoted post's, not this one's), as are the channel avatar
+    and reaction emoji, which match none of these classes.
+    """
+    media: List[Dict[str, Any]] = []
+    for el in node.iter():
+        if _inside_reply_quote(el):
+            continue
+        if el.has_class("tgme_widget_message_photo_wrap"):
+            url = _background_image(el)
+            if url:
+                media.append({"type": "photo", "url": url})
+        elif el.has_class("tgme_widget_message_video_player"):
+            media.append(_video_item(el, el.find(tag="video")))
+        elif el.has_class("tgme_widget_message_link_preview"):
+            image_el = el.find("link_preview_image") or el.find("link_preview_right_image")
+            url = _background_image(image_el)
+            if url:
+                media.append({"type": "link_preview", "url": url})
+        elif el.tag == "video" and not _has_ancestor(el, "tgme_widget_message_video_player") \
+                and not _has_ancestor(el, "tgme_widget_message_link_preview"):
+            # A <video> outside a player (a grouped item, a round video): its
+            # wrapper, when there is one, holds the thumb and duration beside it.
+            container = el.parent if el.parent is not None \
+                and not el.parent.has_class("tgme_widget_message_grouped_layer") else el
+            media.append(_video_item(container, el))
+    return media
+
+
+def _is_hidden(node: Element, text: str, media: List[Dict[str, Any]], has_photo: bool,
+               has_video: bool, has_audio: bool, document_name: Optional[str]) -> bool:
+    """A post Telegram shows only as a placeholder: no body, no media, nothing else.
+
+    The placeholder alone is not the test — a playable video and a GIF carry the
+    same .message_media_not_supported_wrap ("This media is not supported in your
+    browser") inside their player. It is a hidden post only when the placeholder
+    is all there is: no text, no extracted media, and no photo/video/audio/
+    document the flags or name already account for (a document-only or
+    sticker-only post is visible content, not a hidden one).
+    """
+    if text or media or has_photo or has_video or has_audio or document_name:
+        return False
+    return any(not _has_ancestor(el, "tgme_widget_message_video_player")
+               for el in node.find_all("message_media_not_supported_wrap"))
 
 
 def parse_page(html: str, expected_handle: str) -> Page:
@@ -373,6 +511,13 @@ def parse_page(html: str, expected_handle: str) -> Page:
             own_text = "".join(c for c in meta_el.children if isinstance(c, str))
             edited = "edited" in own_text.lower() or meta_el.find("tgme_widget_message_edited") is not None
 
+        has_photo = node.find("tgme_widget_message_photo_wrap") is not None
+        has_video = node.find("tgme_widget_message_video_player") is not None \
+            or node.find("tgme_widget_message_video") is not None
+        has_audio = node.find("tgme_widget_message_voice") is not None \
+            or node.find("tgme_widget_message_audio") is not None
+        media = extract_media(node)
+
         posts.append(Post(
             handle=handle,
             post_id=post_id,
@@ -383,15 +528,15 @@ def parse_page(html: str, expected_handle: str) -> Page:
             forward_handle=forward_handle,
             forward_post_id=forward_post_id,
             forward_title=forward_title,
-            has_photo=node.find("tgme_widget_message_photo_wrap") is not None,
-            has_video=node.find("tgme_widget_message_video_player") is not None
-            or node.find("tgme_widget_message_video") is not None,
-            has_audio=node.find("tgme_widget_message_voice") is not None
-            or node.find("tgme_widget_message_audio") is not None,
+            has_photo=has_photo,
+            has_video=has_video,
+            has_audio=has_audio,
             document_name=doc_name,
             document_size=doc_size,
             views=normalize_text(views_el.raw_text()) if views_el is not None else None,
             edited=edited,
+            media=media,
+            hidden=_is_hidden(node, text, media, has_photo, has_video, has_audio, doc_name),
         ))
 
     title_el = root.find("tgme_channel_info_header_title")
