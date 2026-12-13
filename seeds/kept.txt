@@ -4,3 +4,4 @@
 # line here (a local `channels unpin` does not override this list).
 hanachina            # 하나 중국/신흥국 전략 김경환 — kept above the volume cap
 darthacking          # AWAKE 실시간 주식 공시 정리 — kept above the volume cap
+kimchiterminal       # 김치터미널 — 뉴스라인 소스 보호, kept above the volume cap
