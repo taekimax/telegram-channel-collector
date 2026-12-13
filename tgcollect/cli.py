@@ -19,7 +19,7 @@ from .parser import canonical_handle, epoch_to_iso
 from .ranking import (active_exclusions, append_decision_log, apply_ranking,
                       rank_channels, render_ranking)
 from .review import render_markdown, review
-from .store import CHANNEL_FLAGS, ChannelList, Store
+from .store import CHANNEL_FLAGS, ChannelList, Store, kept_handles
 
 KST = timezone(timedelta(hours=9))
 STALE_AFTER_SECONDS = 3 * 3600
@@ -168,7 +168,9 @@ def cmd_channels(app: App, args) -> int:
             out({"settings": channels.settings, "channels": rows, "blocked": channels.blocked,
                  "exclusions": channels.exclusions})
             return 0
-        print(f"수집 중 {len(channels.active())}개 / 최대 {channels.settings['max_active']}개")
+        print(f"수집 중 일반 {len(channels.general_active())}개"
+              f" / 일반 최대 {channels.settings['max_active']}개"
+              f" + 유지 {len(channels.kept_active())}개")
         for r in rows:
             flags = [r.get("flag", "primary")]
             if not r["enabled"] and r.get("flag") != "muted":
@@ -226,10 +228,11 @@ def cmd_channels(app: App, args) -> int:
                       "소유자가 직접 되돌리려면 --force를 붙이세요.")
                 code = 1
                 continue
-            active = len(channels.active())
+            active = len(channels.general_active())
             replace = canonical_handle(args.replace) if args.replace else None
-            if active >= channels.settings["max_active"] and not replace:
-                print(f"- {h}: 이미 {active}개라 더 넣을 수 없습니다. `--replace <뺄 채널>`로 바꾸거나 먼저 빼세요.")
+            is_kept = bool(args.pin) or h in kept_handles()
+            if not is_kept and active >= channels.settings["max_active"] and not replace:
+                print(f"- {h}: 이미 일반 {active}개라 더 넣을 수 없습니다. `--replace <뺄 채널>`로 바꾸거나 먼저 빼세요.")
                 code = 1
                 continue
             title = None
@@ -296,8 +299,10 @@ def cmd_channels(app: App, args) -> int:
             print(f"- {h}: 목록에 없습니다.")
             code = 1
         elif action in ("enable", "disable"):
-            if action == "enable" and not entry["enabled"] and len(channels.active()) >= channels.settings["max_active"]:
-                print(f"- {h}: 이미 최대 개수라 다시 켤 수 없습니다.")
+            if (action == "enable" and not entry["enabled"]
+                    and not channels.is_kept(entry)
+                    and len(channels.general_active()) >= channels.settings["max_active"]):
+                print(f"- {h}: 이미 일반 최대 개수라 다시 켤 수 없습니다.")
                 code = 1
                 continue
             entry["enabled"] = action == "enable"

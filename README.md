@@ -1,6 +1,6 @@
 # telegram-channel-collector
 
-공개 한국어 텔레그램 채널 최대 30개의 글을 한 시간마다 모아 최근 30일치를 보관하는 도구입니다.
+공개 한국어 텔레그램 채널 일반 최대 50개와 유지 채널 2개의 글을 한 시간마다 모아 최근 30일치를 보관하는 도구입니다.
 에이전트가 쓰는 스킬(`SKILL.md`)과 명령줄 도구(`tgcollect.py`)가 한 폴더에 들어 있습니다.
 
 - 텔레그램 계정이 필요 없습니다. 공개 미리보기 페이지(`https://t.me/s/<채널>`)만 읽습니다.
@@ -18,7 +18,7 @@ git clone https://github.com/taekimax/telegram-channel-collector ~/workspace/ski
 cd ~/workspace/skills/telegram-channel-collector
 python3 tgcollect.py selftest          # 네트워크 없이 내장 테스트
 python3 tgcollect.py probe bornlupin   # 실제 페이지 한 장을 읽어 연결과 화면 구조 확인
-python3 tgcollect.py channels add --file seeds/korean-30.txt
+python3 tgcollect.py channels add --file seeds/korean-52.txt
 python3 tgcollect.py run               # 첫 실행은 채널마다 30일치를 가져옴
 ```
 
@@ -51,7 +51,7 @@ python3 tgcollect.py run               # 첫 실행은 채널마다 30일치를 
 | `run` | 한 번 수집하고 30일 지난 글 삭제 (채널 6개씩 병렬, `--workers N`; 이미 저장한 최신 글에 닿으면 그 채널은 1페이지에서 끝) |
 | `status --strict` | 수집 상태 점검, 문제가 있으면 종료 코드 3 |
 | `recent --hours 24 [--channel a b] [--grep 단어] [--dedup] [--format md\|json\|jsonl]` | 저장된 글 읽기 (`--dedup`: 같은 원본 글은 대표 1건만) |
-| `channels list / add / remove / block / pin / disable` | 채널 관리 (최대 30개) |
+| `channels list / add / remove / block / pin / disable` | 채널 관리 (일반 최대 50개 + 유지 채널) |
 | `rank [--json]` | Heatseeker식 자율 랭킹 미리보기 (상태 변경 없음) |
 | `rank --auto [--json]` | 확인 없이 제외·후보 추가·플래그 변경 적용 + 결정 로그 |
 | `review` | 최근 14일 기준 규칙 위반과 추가 후보 읽기 전용 점검 |
@@ -71,7 +71,8 @@ python3 tgcollect.py run               # 첫 실행은 채널마다 30일치를 
   않습니다. 고정 목록은 저장소의 `seeds/kept.txt`에 있어 어느 에이전트·VM에 설치해도 같은
   채널이 유지됩니다. 로컬 `channels pin`은 그 목록에 더해집니다. 수동 muted 채널은 계속 muted로 남고 다시 발견되지 않습니다.
 - 선택: 남은 기존 채널과 전달 출처 후보를 정규화 본문·링크 묶음·전달 원본 지문의 한계 고유
-  기여 순으로 탐욕적으로 골라 최대 30개를 채웁니다. 먼저 선택된 기존 채널이 primary,
+  기여 순으로 탐욕적으로 골라 일반 최대 50개를 채웁니다. 유지 채널은 정원에 세지 않으므로
+  전체 활성 수는 적격 유지 채널 수에 따라 달라집니다. 먼저 선택된 기존 일반 채널이 primary,
   나머지와 새 후보는 provisional입니다.
 - 제외된 기존 채널은 목록에서 빠지고 사유·지표와 함께 28일 재진입 금지로 기록됩니다.
   후보 발견은 이 기간을 존중합니다. 새 후보도 한국어 게이트를 통과해야 자동 추가됩니다.

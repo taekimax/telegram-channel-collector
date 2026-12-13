@@ -140,6 +140,36 @@ class RankingTest(unittest.TestCase):
         self.assertNotIn("paused_one", report["proposed"])
         self.assertNotIn("muted_one", [c["handle"] for c in report["candidates"]])
 
+    def test_general_cap_excludes_kept_and_never_backfills_total(self):
+        # Cap counts general channels only: kept channels sit on top, and
+        # losing a kept channel must not let a third general channel in.
+        self.channels.settings["max_active"] = 2
+        self.channels.settings["primary_limit"] = 1
+        for handle in ("kept_one", "kept_two", "gen_a", "gen_b", "gen_c"):
+            self.add_channel(handle)
+            self.complete(handle)
+            self.add_posts(handle, 10)
+        report = rank_channels(self.store, self.channels, BASE,
+                               kept={"kept_one", "kept_two"})
+        self.assertEqual(report["general_after"], 2)
+        self.assertEqual(report["kept_after"], 2)
+        self.assertEqual(report["active_after"], 4)
+        report = rank_channels(self.store, self.channels, BASE,
+                               kept={"kept_one"})
+        # kept_two now competes as a general channel; still only 2 general.
+        self.assertEqual(report["general_after"], 2)
+        self.assertEqual(report["kept_after"], 1)
+        self.assertEqual(report["active_after"], 3)
+
+    def test_save_rejects_general_over_cap_but_not_kept(self):
+        self.channels.settings["max_active"] = 1
+        self.add_channel("gen_a")
+        self.add_channel("hanachina", pinned=True)  # kept: exempt
+        self.channels.save()
+        self.add_channel("gen_b")
+        with self.assertRaises(ValueError):
+            self.channels.save()
+
     def test_repo_kept_list_pins_without_local_pin(self):
         # seeds/kept.txt channels are pinned on every install, even when
         # channels.json has no local pin (same ranking across agents/VMs).

@@ -446,18 +446,49 @@ def dedupe_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 DEFAULT_SETTINGS = {
-    "max_active": 30,
+    # General-channel cap. Kept channels (seeds/kept.txt, or a local pin)
+    # are exempt: total active = general cap + however many kept channels
+    # are eligible, never a fixed total.
+    "max_active": 50,
     "retention_days": 30,
     "korean_only": True,
     "min_hangul_ratio": 0.3,
     # Ranking shape (tgcollect/ranking.py): Heatseeker-style 14-day rules and
-    # greedy unique-content selection up to max_active; earliest selected
-    # existing channels fill primary_limit, the rest are provisional.
-    "primary_limit": 25,
+    # greedy unique-content selection up to max_active general channels;
+    # earliest selected existing general channels fill primary_limit, the
+    # rest are provisional. Kept channels are primary on top of that.
+    "primary_limit": 45,
     "provisional_limit": 5,
 }
 
 CHANNEL_FLAGS = ("primary", "provisional", "muted")
+
+# Settings shape before the general cap went 30 -> 50. A channels.json still
+# carrying exactly this triple was never hand-tuned, so it upgrades in place;
+# any other values are the owner's and stay untouched.
+_LEGACY_CAP_SETTINGS = {"max_active": 30, "primary_limit": 25, "provisional_limit": 5}
+
+
+def kept_handles() -> set:
+    """Repo-level kept channels from ``seeds/kept.txt`` (may be absent).
+
+    Kept channels are pinned on every install and exempt from the general
+    cap, so autonomous ranking behaves the same across agents and VMs
+    without depending on local ``channels.json`` state. One handle per
+    line; ``#`` starts a comment.
+    """
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "seeds", "kept.txt")
+    handles = set()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                handle = canonical_handle(line.split("#", 1)[0].strip())
+                if handle:
+                    handles.add(handle)
+    except OSError:
+        pass
+    return handles
 
 
 class ChannelList:
@@ -472,6 +503,10 @@ class ChannelList:
             self.data.update({k: v for k, v in loaded.items()
                               if k in ("version", "channels", "blocked", "removed", "exclusions")})
             self.data["settings"] = {**DEFAULT_SETTINGS, **loaded.get("settings", {})}
+            if all(self.data["settings"].get(k) == v
+                   for k, v in _LEGACY_CAP_SETTINGS.items()):
+                self.data["settings"].update(
+                    {k: DEFAULT_SETTINGS[k] for k in _LEGACY_CAP_SETTINGS})
         self.validate()
 
     @property
@@ -492,6 +527,20 @@ class ChannelList:
 
     def active(self) -> List[Dict[str, Any]]:
         return [c for c in self.channels if c.get("enabled", True)]
+
+    def is_kept(self, entry: Dict[str, Any]) -> bool:
+        return bool(entry.get("pinned")) or entry["handle"] in kept_handles()
+
+    def general_active(self) -> List[Dict[str, Any]]:
+        """Enabled channels that count against the general cap."""
+        kept = kept_handles()
+        return [c for c in self.active()
+                if not c.get("pinned") and c["handle"] not in kept]
+
+    def kept_active(self) -> List[Dict[str, Any]]:
+        kept = kept_handles()
+        return [c for c in self.active()
+                if c.get("pinned") or c["handle"] in kept]
 
     def get(self, handle: str) -> Optional[Dict[str, Any]]:
         handle = canonical_handle(handle) or handle
@@ -541,6 +590,11 @@ class ChannelList:
 
     def save(self) -> None:
         self.validate()
+        general = len(self.general_active())
+        if general > self.settings["max_active"]:
+            raise ValueError(
+                f"general active channels {general} exceed cap "
+                f"{self.settings['max_active']} (kept channels are exempt)")
         directory = os.path.dirname(os.path.abspath(self.path))
         os.makedirs(directory, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=".channels.", suffix=".json")

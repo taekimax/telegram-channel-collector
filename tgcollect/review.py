@@ -151,6 +151,8 @@ def review(store: Store, channels: ChannelList, now: int) -> Dict[str, Any]:
     return {
         "window": {"start": win["start_date"], "end": win["end_date"], "days": OBSERVATION_DAYS},
         "active": len(active), "max_active": channels.settings["max_active"],
+        "general_active": len(channels.general_active()),
+        "kept_active": len(channels.kept_active()),
         "drop_suggestions": drop, "problems": problems,
         "add_candidates": candidates[:CANDIDATE_LIMIT], "channels": channel_reports,
     }
@@ -159,7 +161,9 @@ def review(store: Store, channels: ChannelList, now: int) -> Dict[str, Any]:
 def render_markdown(report: Dict[str, Any]) -> str:
     w = report["window"]
     lines = [f"# 채널 점검 ({w['start']} ~ {w['end']}, 한국시간 {w['days']}일)", "",
-             f"수집 중인 채널 {report['active']}개 / 최대 {report['max_active']}개", ""]
+             f"수집 중인 채널 일반 {report.get('general_active', report['active'])}개"
+             f" / 일반 최대 {report['max_active']}개"
+             f" + 유지 {report.get('kept_active', 0)}개", ""]
     lines.append("## 제외를 검토할 채널")
     if report["drop_suggestions"]:
         for d in report["drop_suggestions"]:

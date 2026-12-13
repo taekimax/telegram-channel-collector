@@ -1,7 +1,9 @@
 """Heatseeker-style autonomous channel ranking and selection.
 
-The collector keeps at most ``settings.max_active`` active channels (30 in
-production).  Every decision is based on the last 14 *completed* KST days:
+The collector keeps at most ``settings.max_active`` *general* active
+channels (50 in production). Kept channels sit on top of that cap, so the
+total active count moves with however many kept channels are eligible; it
+is never a fixed total.  Every decision is based on the last 14 *completed* KST days:
 
 * Rule failures are dropped: more than 700 posts in the window, fewer than
   7 posts, more than 70% of posts under 30 visible characters, or at least
@@ -44,7 +46,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from .collector import URL_RE, hangul_ratio
 from .parser import canonical_handle, epoch_to_iso, iso_to_epoch
 from .review import _has_text
-from .store import ChannelList, Store
+from .store import ChannelList, Store, kept_handles
 
 KST = timezone(timedelta(hours=9))
 OBSERVATION_DAYS = 14
@@ -317,27 +319,6 @@ def _selection_key(item: Dict[str, Any], marginal: int) -> Tuple[Any, ...]:
             item["handle"])
 
 
-def kept_handles() -> Set[str]:
-    """Repo-level kept channels from ``seeds/kept.txt`` (may be absent).
-
-    These are pinned on every install, so autonomous ranking behaves the
-    same across agents and VMs without depending on local ``channels.json``
-    state. One handle per line; ``#`` starts a comment.
-    """
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                        "seeds", "kept.txt")
-    handles: Set[str] = set()
-    try:
-        with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                handle = canonical_handle(line.split("#", 1)[0].strip())
-                if handle:
-                    handles.add(handle)
-    except OSError:
-        pass
-    return handles
-
-
 def rank_channels(store: Store, channels: ChannelList, now: int,
                   days: int = OBSERVATION_DAYS,
                   candidate_validator: Optional[CandidateValidator] = None,
@@ -355,8 +336,8 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
         # parameter for API compatibility but do not silently rescale them.
         raise ValueError(f"Heatseeker ranking window is fixed at {OBSERVATION_DAYS} days")
     win = observation_window(now, days)
-    cap = int(channels.settings.get("max_active", 30))
-    primary_limit = int(channels.settings.get("primary_limit", 25))
+    cap = int(channels.settings.get("max_active", 50))  # general channels only
+    primary_limit = int(channels.settings.get("primary_limit", 45))
     kept = kept_handles() if kept is None else kept
     states = store.all_states()
     rows = store.db.execute(
@@ -425,7 +406,8 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
     skipped_candidates: List[Dict[str, Any]] = []
     attempted_candidates: List[str] = []
 
-    while pool and len(selected) < cap:
+    general_selected = 0
+    while pool and general_selected < cap:
         scored = []
         for item in pool:
             marginal = len(item["fingerprints"] - covered_fingerprints)
@@ -453,8 +435,10 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
                 item["title"] = validation["title"]
             item["probe_hangul_ratio"] = validation.get("hangul_ratio", item.get("hangul_ratio"))
             select(item, marginal, "greedy_unique_content_candidate")
+            general_selected += 1
         else:
             select(item, marginal, "greedy_unique_content")
+            general_selected += 1
 
     selected_existing = [s for s in selected if s["kind"] == "existing"]
     selected_candidates = [s for s in selected if s["kind"] == "candidate"]
@@ -463,7 +447,9 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
     # Flags: pinned and the earliest-selected existing channels are primary.
     # New candidates always enter as provisional, even when they fill a slot
     # left by a primary channel.
-    primary_slots = max(0, primary_limit - len(pinned))
+    # primary_limit counts general channels; kept channels are primary
+    # on top of it.
+    primary_slots = primary_limit
     non_pinned_selected = [s for s in selected_existing if not s["pinned"]]
     primary_handles = {s["handle"] for s in pinned} | {
         s["handle"] for s in non_pinned_selected[:primary_slots]}
@@ -489,7 +475,7 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
         else:
             reasons = [{
                 "code": "cap_eviction",
-                "detail": f"최대 {cap}개 선택에서 고유 콘텐츠 기여 순위가 밀림",
+                "detail": f"일반 최대 {cap}개 선택에서 고유 콘텐츠 기여 순위가 밀림",
             }]
             drop_kind = "cap_eviction"
         proposed[handle] = "dropped"
@@ -584,6 +570,8 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
         "provisional_limit": int(channels.settings.get("provisional_limit", 5)),
         "active_before": len(channels.active()),
         "active_after": len(selected),
+        "general_after": sum(1 for s in selected if not s.get("pinned")),
+        "kept_after": sum(1 for s in selected if s.get("pinned")),
         "selected": selected,
         "ranked": selected,  # compatibility with the previous report shape
         "existing": existing_rows,
@@ -687,7 +675,8 @@ def render_ranking(report: Dict[str, Any], applied: bool = False) -> str:
     win = report["window"]
     lines = [
         f"# 자율 채널 랭킹 ({win['start_date']} ~ {win['end_date']}, 한국시간 완료된 {win['days']}일)",
-        f"선택 {report['active_after']}개 / 최대 {report['cap']}개 "
+        f"선택 일반 {report.get('general_after', report['active_after'])}개"
+        f" / 일반 최대 {report['cap']}개 + 유지 {report.get('kept_after', 0)}개 "
         f"(현재 수집 {report['active_before']}개)",
         "",
         "## 선택",

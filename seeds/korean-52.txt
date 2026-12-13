@@ -1,0 +1,56 @@
+# 수집 채널 시드 52개: 일반 공개 채널 50개 + 유지 공개 채널 2개(hanachina, darthacking).
+# 유지 채널은 seeds/kept.txt로 분류되며 일반 50개 정원과 자동 교체 대상에서 제외된다.
+# 한 목록과 한 피드를 유지한다. 증권사 채널에 별도 목록·정원·선정 규칙을 두지 않는다.
+# 사용: python3 tgcollect.py channels add --file seeds/korean-52.txt
+bornlupin              # 루팡
+tnbfolio               # TNBfolio
+g2strategy             # 한투증권 미국/중국전략 정정영
+samsung_global_ai_sw   # [삼성 이영진] 글로벌 AI/SW
+meritz_tech            # [메리츠 Tech 김선우, 양승수, 김동관]
+cahier_de_market       # 카이에 de market
+globaletfi             # [하나증권 ETF] 박승진
+hana_us_stock          # 하나증권 미국주식 강재구
+badonions              # BadOnion 나쁜양파
+chartbook260226        # Chart Book
+w_compass              # 부의 나침반
+kis_robotics           # [한투증권 로보틱스 | 최건]
+maddingstock           # 스탁이지 - AI 투자 어시스턴트
+battery_kwon           # 키움 이차전지 권준수
+shstrategy             # [신한 리서치본부] 주식전략/시황/퀀트
+thebio111              # 더바이오 뉴스룸
+insightvaluelee        # 이상헌 부장 iM 지주/ESG/중소형주
+gaoshoukorea           # 재야의 고수들
+stoner8740             # 팔칠사공스토너 실전투자 인사이트
+pharmbiohana           # 제약/바이오/미용 원리버 Oneriver
+defence_24             # 우주방산AI로봇 아카이브
+kyaooo                 # 캬오의 공부방
+hanaglobalbottomup     # [하나증권 해외주식분석]
+huhpharm               # 허혜민의 제약/바이오 소식통
+bioksm                 # 미래에셋 제약/바이오 김승민
+toptownquant           # [DAOL퀀트 김경훈] 탑다운 전략
+growthresearch         # 그로쓰리서치(Growth Research) [독립리서치]
+battery4454            # 엘앤에프 & 2차전지 이야기
+ked_epic_ai            # epic AI - 투자 어시스턴트
+hedgecat0301           # 키움증권 전략/시황 한지영
+itforyoufromhana       # 하나 IT 김록호,김현수,김민경
+awake_realtimecheck    # AWAKE - 52주 신고가 모니터링
+lim_econ               # 한화투자증권 경제 임혜윤
+skitteam               # [ IT는 SK ]
+goupstock              # 오를주식 - 뉴스/경제/주식
+smallinsightresearch   # 스몰인사이트리서치
+jeilstock              # 이지스스트레티지 리서치
+markettimesnews        # 마켓타임스 뉴스룸
+taehwan_ryu            # 유진투자증권 건설 류태환
+shinhan_park           # [신한 리서치본부] 차·철·광(자동차/철강금속)
+eugene2team            # 유진투자증권 산업분석실 테크/인프라팀
+hanyangresearch        # 한양증권 리서치(스몰캡)
+nahonju                # 나혼주
+curiousir              # 큐리어스IR
+miraeelec              # [미래에셋증권 전기전자/IT하드웨어 박준서]
+free_life59            # 프리라이프
+jusikstagram           # 주식스타그램
+hi_gs                  # DAOL 조선/기계/방산 | 최광식
+yuantais               # 《유안타 투자전략》 김용구/고경범/이재형/민병규/이현수/김호정/신현용/이재원
+internetgameljh        # [하나 이준호] AI/디지털자산/인터넷/게임
+hanachina              # 하나 중국/신흥국 전략 김경환
+darthacking            # AWAKE - 실시간 주식 공시 정리채널
