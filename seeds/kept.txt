@@ -2,6 +2,22 @@
 # install, so autonomous ranking behaves the same across agents and VMs.
 # One handle per line, # starts a comment. To un-keep a channel, remove its
 # line here (a local `channels unpin` does not override this list).
-hanachina            # 하나 중국/신흥국 전략 김경환 — kept above the volume cap
-darthacking          # AWAKE 실시간 주식 공시 정리 — kept above the volume cap
-kimchiterminal       # 김치터미널 — 뉴스라인 소스 보호, kept above the volume cap
+# Removal rule (owner 2026-12-13): a kept channel is removed only when it is
+# inactive — fewer than 100 messages in 7 days. Volume caps and the other
+# ranking rules never remove a kept channel. See
+# tgcollect/ranking.py KEPT_INACTIVITY_EXEMPT for channels held pending an
+# owner decision (china-tab channels, tnbfolio).
+hanachina            # 하나 중국/신흥국 전략 김경환 — 뉴스라인 유지
+darthacking          # AWAKE 실시간 주식 공시 정리 — 뉴스라인 유지
+kimchiterminal       # 김치터미널 — 뉴스라인 소스 보호
+quantum_algo         # 퀀텀 알고리즘 — 뉴스라인 유지 (2026-12-13)
+tnbfolio             # TNBfolio — 뉴스라인 유지 (2026-12-13)
+bbanjil              # 뺀지뤼의 SKLab.(스크랩) — 뉴스라인 유지 (2026-12-13)
+infomarketopen       # 인포마켓 infomarket — 뉴스라인 유지 (2026-12-13)
+chinastockrestaurant8  # 중국주식반점(饭店) — 중국 탭 전용 유지 (2026-12-13)
+chinadagudong        # [미래에셋박수진] 중국/홍콩 증시를 봅니다 — 중국 탭 전용 유지
+china_kis            # [메리츠 중국 최설화] — 중국 탭 전용 유지
+bioha1228            # (사)바이오헬스케어협회 — 바이오 커버리지 유지 (2026-12-13)
+butler_works         # 버틀러 - 증권사 리포트 요약 — 리포트 공유 커버리지 1위 유지
+ked_epic_ai          # epic AI - 투자 어시스턴트 — 리포트 공유 커버리지 2위 유지
+awake_realtimecheck  # AWAKE - 52주 신고가 모니터링 — 리포트 공유 커버리지 3위 유지

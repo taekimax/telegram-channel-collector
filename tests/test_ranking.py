@@ -128,9 +128,11 @@ class RankingTest(unittest.TestCase):
         self.store.upsert_posts([
             post("good", 900, self.start + 100, fwd="muted_one", fwd_id=1)], BASE)
         report = rank_channels(self.store, self.channels, BASE)
-        self.assertEqual([s["handle"] for s in report["selected"]],
-                         ["pinned_quiet", "good"])
-        self.assertEqual(report["selected"][0]["flag_proposed"], "primary")
+        # Owner rule 2026-12-13: a kept channel is removed only for
+        # inactivity (<100 messages in 7 days) — pinned_quiet qualifies.
+        self.assertEqual([s["handle"] for s in report["selected"]], ["good"])
+        self.assertEqual([(d["handle"], d["drop_kind"]) for d in report["drops"]],
+                         [("pinned_quiet", "kept_inactive")])
         self.assertTrue(report["existing"][0]["rule_failures"] or True)
         pinned_row = next(r for r in report["existing"] if r["handle"] == "pinned_quiet")
         self.assertIn("inactive", [f["code"] for f in pinned_row["rule_failures"]])
@@ -148,7 +150,8 @@ class RankingTest(unittest.TestCase):
         for handle in ("kept_one", "kept_two", "gen_a", "gen_b", "gen_c"):
             self.add_channel(handle)
             self.complete(handle)
-            self.add_posts(handle, 10)
+            # >=100 posts inside the last 7 days so kept channels stay kept
+            self.add_posts(handle, 240, spacing=4500)
         report = rank_channels(self.store, self.channels, BASE,
                                kept={"kept_one", "kept_two"})
         self.assertEqual(report["general_after"], 2)
@@ -178,7 +181,7 @@ class RankingTest(unittest.TestCase):
         self.add_channel("kept_loud")
         self.add_channel("good")
         self.complete("kept_loud", "good")
-        self.add_posts("kept_loud", 701, spacing=900)   # over the volume cap
+        self.add_posts("kept_loud", 701, spacing=1700)  # over the volume cap, active
         self.add_posts("good", 10)
         report = rank_channels(self.store, self.channels, BASE, kept={"kept_loud"})
         self.assertEqual([s["handle"] for s in report["selected"]],
@@ -186,6 +189,22 @@ class RankingTest(unittest.TestCase):
         kept_row = next(r for r in report["existing"] if r["handle"] == "kept_loud")
         self.assertIn("volume_exceeded", [f["code"] for f in kept_row["rule_failures"]])
         self.assertTrue(kept_row["rule_exempt"])
+        self.assertEqual(report["drops"], [])
+
+    def test_kept_inactivity_exempt_and_uncovered(self):
+        # China-tab channels are held pending an owner decision even below
+        # 100 messages/7d; a kept channel with no archive coverage yet is
+        # never read as inactive.
+        self.add_channel("china_kis", pinned=True)
+        self.add_channel("brand_new_kept", pinned=True)
+        self.add_channel("good")
+        self.complete("china_kis", "good")
+        self.add_posts("china_kis", 3)
+        self.add_posts("good", 10)
+        report = rank_channels(self.store, self.channels, BASE)
+        selected = [s["handle"] for s in report["selected"]]
+        self.assertIn("china_kis", selected)
+        self.assertIn("brand_new_kept", selected)
         self.assertEqual(report["drops"], [])
 
     def test_greedy_unique_content_beats_duplicate_volume(self):

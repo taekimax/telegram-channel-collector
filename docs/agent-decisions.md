@@ -14,9 +14,19 @@
   유지하고 증권사 채널에 별도 목록·정원·선정 규칙을 두지 않는다.
 - 고정(kept) 채널은 규칙과 정원 경쟁에서 제외되지 않는다. 고정 목록은
   `seeds/kept.txt`에 있어 어느 에이전트·VM에 설치해도 같은 채널이 유지된다.
-  현재 hanachina, darthacking, kimchiterminal 3개가 유지 채널이다. 셋 다 볼륨
-  상한을 넘지만 고정 채널이라 유지한다. kimchiterminal은 히트 터미널 뉴스라인의
-  뉴스 소스라, 랭킹 탈락으로 뉴스라인이 비지 않도록 보호한다(태 결정 2026-12-13).
+  유지 채널은 14개다(2026-12-13 확장): hanachina, darthacking,
+  kimchiterminal, quantum_algo, tnbfolio, bbanjil, infomarketopen(뉴스라인),
+  chinastockrestaurant8, chinadagudong, china_kis(중국 탭 전용),
+  bioha1228(바이오 커버리지), butler_works, ked_epic_ai,
+  awake_realtimecheck(증권사 리포트 공유 커버리지 상위 3개: 14일 리포트성
+  글 등장 증권사 28·26·23개사). 유지 채널 제거 규칙(2026-12-13 소유자
+  결정): 7일 동안 메시지 100개 미만인 비활성일 때만 제거한다. 볼륨 상한이나
+  다른 랭킹 규칙으로 유지 채널을 빼지 않는다. 아카이브 커버리지가 7일
+  창 전체를 덮을 때만 판정한다(새로 추가된 채널은 제외). 중국 탭 채널
+  3개(7일 실측 174·12·7건, 2026-12-13)와 tnbfolio(92건)는 소유자가 같은
+  날 지정한 채널이라 결정 전까지 비활성 제거 예외 후보로 표시하고
+  제거하지 않는다(`KEPT_INACTIVITY_EXEMPT`). stocknews24h는 소유자 지시로
+  muted 비활성화했다.
   유지 채널은 일반 정원과 자동 교체 대상에서 제외되며, 전체 활성 수는 적격 유지
   채널 수에 따라 달라진다(전체 정원을 고정하지 않는다). 수동 차단·제외와 비공개
   전환은 그대로 존중한다.

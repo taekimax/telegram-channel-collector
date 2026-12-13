@@ -13,6 +13,11 @@ is never a fixed total.  Every decision is based on the last 14 *completed* KST 
 * Pinned ("kept") channels are exempt from the rules and from cap eviction.
   Kept handles ship with the repo in ``seeds/kept.txt`` so every install
   ranks the same way; a local pin in ``channels.json`` adds to that list.
+  The only way ranking removes a kept channel is inactivity (owner rule
+  2026-12-13): fewer than 100 messages in the last 7 completed KST days,
+  judged only when archive coverage spans that whole window.  Volume caps
+  and the other rules never remove a kept channel.  Channels in
+  ``KEPT_INACTIVITY_EXEMPT`` are held pending an owner decision.
 * Manually muted channels are sticky: they are never scored, selected, or
   rediscovered.  Manually disabled channels are likewise left untouched.
   Blocked channels are never candidates.
@@ -59,6 +64,15 @@ BUSY_DAY_POSTS = 18
 BUSY_DAYS = 6
 BUSY_LONG_SHARE_BELOW = 0.30
 EXCLUSION_DAYS = 28
+KEPT_INACTIVITY_DAYS = 7
+KEPT_INACTIVITY_MIN_POSTS = 100
+# Held from the inactivity rule pending an owner decision (2026-12-13):
+# the china-tab channels measured 174 / 12 / 7 messages in 7 days and
+# tnbfolio 92 — the owner designated them kept the same day, so ranking
+# reports their counts but does not remove them until he decides.
+KEPT_INACTIVITY_EXEMPT = frozenset({
+    "chinastockrestaurant8", "chinadagudong", "china_kis", "tnbfolio",
+})
 FLAGS = ("primary", "provisional", "muted")
 
 # Backwards-compatible name for callers that imported the old constant.
@@ -365,6 +379,11 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
         covered = states.get(handle, {}).get("covered_since")
         complete = covered is not None and int(covered) <= win["start"]
         metrics = _metrics(channel_rows, fingerprints, complete)
+        inactivity_start = win["end"] - KEPT_INACTIVITY_DAYS * 86400
+        metrics["posts_7d"] = sum(
+            1 for row in channel_rows
+            if int(_row_value(row, "published_epoch")) >= inactivity_start)
+        metrics["kept_inactivity_exempt"] = handle in KEPT_INACTIVITY_EXEMPT
         failures = rule_failures(metrics)
         existing_items[handle] = {
             "kind": "existing",
@@ -393,9 +412,23 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
         selected.append(chosen)
         covered_fingerprints.update(item["fingerprints"])
 
+    def kept_inactive(item: Dict[str, Any]) -> bool:
+        # The sole kept-removal path: <100 messages in 7 completed days,
+        # only with archive coverage over the whole window (a channel just
+        # added has no archive yet and must not read as inactive).
+        if not item["pinned"] or item["handle"] in KEPT_INACTIVITY_EXEMPT:
+            return False
+        covered = states.get(item["handle"], {}).get("covered_since")
+        inactivity_start = win["end"] - KEPT_INACTIVITY_DAYS * 86400
+        if covered is None or int(covered) > inactivity_start:
+            return False
+        return item["metrics"].get("posts_7d", 0) < KEPT_INACTIVITY_MIN_POSTS
+
     pinned = [existing_items[h] for h in contenders if existing_items[h]["pinned"]]
     pinned.sort(key=lambda item: item["handle"])
     for item in pinned:
+        if kept_inactive(item):
+            continue
         marginal = len(item["fingerprints"] - covered_fingerprints)
         select(item, marginal, "pinned_kept")
 
@@ -469,7 +502,14 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
         if handle in selected_handles:
             continue
         item = existing_items[handle]
-        if item["rule_failures"]:
+        if kept_inactive(item):
+            reasons = [{
+                "code": "kept_inactive",
+                "detail": (f"유지 채널 비활성: 최근 7일 {item['metrics'].get('posts_7d', 0)}건"
+                           f" (< {KEPT_INACTIVITY_MIN_POSTS}건)"),
+            }]
+            drop_kind = "kept_inactive"
+        elif item["rule_failures"]:
             reasons = item["rule_failures"]
             drop_kind = "rule_failure"
         else:
