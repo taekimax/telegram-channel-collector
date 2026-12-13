@@ -192,8 +192,8 @@ class RankingTest(unittest.TestCase):
         self.assertEqual(report["drops"], [])
 
     def test_kept_inactivity_exempt_and_uncovered(self):
-        # China-tab channels are held pending an owner decision even below
-        # 100 messages/7d; a kept channel with no archive coverage yet is
+        # chinadagudong/china_kis are the only exempt kept channels, even
+        # below 50 messages/7d; a kept channel with no archive coverage yet is
         # never read as inactive.
         self.add_channel("china_kis", pinned=True)
         self.add_channel("brand_new_kept", pinned=True)
@@ -206,6 +206,35 @@ class RankingTest(unittest.TestCase):
         self.assertIn("china_kis", selected)
         self.assertIn("brand_new_kept", selected)
         self.assertEqual(report["drops"], [])
+
+
+    def test_news_feeding_kept_threshold_is_50(self):
+        # Owner 2026-12-13: news-feeding kept channels and tnbfolio use
+        # 50-in-7-days; other kept channels keep the 100 threshold.
+        cases = {"kimchiterminal": 75, "tnbfolio": 49, "bioha1228": 75}
+        for handle in cases:
+            self.add_channel(handle, pinned=True)
+        self.add_channel("good")
+        self.complete(*cases, "good")
+        start = self.win["end"] - 7 * DAY + 3600
+        for handle, count in cases.items():
+            self.store.upsert_posts([
+                post(handle, i + 1, start + i * 3600,
+                     text=unique_text(handle, i))
+                for i in range(count)], BASE)
+        self.add_posts("good", 10)
+        report = rank_channels(self.store, self.channels, BASE)
+        selected = [s["handle"] for s in report["selected"]]
+        self.assertIn("kimchiterminal", selected)   # 75 >= 50
+        self.assertNotIn("tnbfolio", selected)      # 49 < 50, not exempt
+        self.assertNotIn("bioha1228", selected)     # 75 < 100 (other kept)
+        drops = {d["handle"]: d for d in report["drops"]}
+        self.assertEqual(drops["tnbfolio"]["drop_kind"], "kept_inactive")
+        self.assertIn("< 50건", drops["tnbfolio"]["reasons"][0]["detail"])
+        self.assertIn("< 100건", drops["bioha1228"]["reasons"][0]["detail"])
+        rows = {r["handle"]: r for r in report["existing"]}
+        self.assertFalse(rows["tnbfolio"]["metrics"]["kept_inactivity_exempt"])
+        self.assertEqual(rows["tnbfolio"]["metrics"]["kept_inactivity_min_posts"], 50)
 
     def test_greedy_unique_content_beats_duplicate_volume(self):
         self.channels.settings["max_active"] = 2

@@ -3,15 +3,15 @@
 # One handle per line, # starts a comment. To un-keep a channel, remove its
 # line here (a local `channels unpin` does not override this list).
 # Removal rule (owner 2026-12-13): a kept channel is removed only when it is
-# inactive — fewer than 100 messages in 7 days. Volume caps and the other
-# ranking rules never remove a kept channel. See
-# tgcollect/ranking.py KEPT_INACTIVITY_EXEMPT for channels held pending an
-# owner decision (china-tab channels, tnbfolio).
+# inactive — news-feeding channels (뉴스라인 + 중국 탭) and tnbfolio below
+# 50 messages in 7 days, other kept channels below 100. Volume caps and
+# the other ranking rules never remove a kept channel. Only
+# chinadagudong and china_kis are exempt (KEPT_INACTIVITY_EXEMPT).
 hanachina            # 하나 중국/신흥국 전략 김경환 — 뉴스라인 유지
 darthacking          # AWAKE 실시간 주식 공시 정리 — 뉴스라인 유지
 kimchiterminal       # 김치터미널 — 뉴스라인 소스 보호
 quantum_algo         # 퀀텀 알고리즘 — 뉴스라인 유지 (2026-12-13)
-tnbfolio             # TNBfolio — 뉴스라인 유지 (2026-12-13)
+tnbfolio             # TNBfolio — 일반 피드 유지, 7일 50건 제한 적용 (2026-12-13 뉴스라인에서 제외)
 bbanjil              # 뺀지뤼의 SKLab.(스크랩) — 뉴스라인 유지 (2026-12-13)
 infomarketopen       # 인포마켓 infomarket — 뉴스라인 유지 (2026-12-13)
 chinastockrestaurant8  # 중국주식반점(饭店) — 중국 탭 전용 유지 (2026-12-13)

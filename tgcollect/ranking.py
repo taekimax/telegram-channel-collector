@@ -14,9 +14,11 @@ is never a fixed total.  Every decision is based on the last 14 *completed* KST 
   Kept handles ship with the repo in ``seeds/kept.txt`` so every install
   ranks the same way; a local pin in ``channels.json`` adds to that list.
   The only way ranking removes a kept channel is inactivity (owner rule
-  2026-12-13): fewer than 100 messages in the last 7 completed KST days,
-  judged only when archive coverage spans that whole window.  Volume caps
-  and the other rules never remove a kept channel.  Channels in
+  2026-12-13): news-feeding kept channels (뉴스라인 + 중국 탭) and
+  tnbfolio are removed below 50 messages in the last 7 completed KST
+  days; other kept channels below 100.  Judged only when archive
+  coverage spans that whole window.  Volume caps and the other rules
+  never remove a kept channel.  Channels in
   ``KEPT_INACTIVITY_EXEMPT`` are exempt by owner decision.
 * Manually muted channels are sticky: they are never scored, selected, or
   rediscovered.  Manually disabled channels are likewise left untouched.
@@ -66,15 +68,30 @@ BUSY_LONG_SHARE_BELOW = 0.30
 EXCLUSION_DAYS = 28
 KEPT_INACTIVITY_DAYS = 7
 KEPT_INACTIVITY_MIN_POSTS = 100
-# Permanently exempt from the inactivity rule (owner decision
-# 2026-12-13): chinadagudong / china_kis measured 12 / 7 messages in
-# 7 days and tnbfolio 92 — those three stay exempt, so ranking reports
-# their counts but never removes them for inactivity.
-# chinastockrestaurant8 (174 in 7 days) is NOT exempt: the owner
-# directed the 100-in-7-days rule to apply to it.
-KEPT_INACTIVITY_EXEMPT = frozenset({
-    "chinadagudong", "china_kis", "tnbfolio",
+# News-feeding kept channels use the lower 50-in-7-days threshold
+# (owner decision 2026-12-13): the 뉴스라인 wires, the 중국 탭 channels,
+# and tnbfolio (moved out of 뉴스라인 into the general feed the same day,
+# but explicitly kept subject to this limit).
+NEWS_FEEDING_KEPT_CHANNELS = frozenset({
+    "darthacking", "kimchiterminal", "quantum_algo", "hanachina",
+    "bbanjil", "infomarketopen",
+    "chinastockrestaurant8", "chinadagudong", "china_kis",
+    "tnbfolio",
 })
+NEWS_FEEDING_INACTIVITY_MIN_POSTS = 50
+# Permanently exempt from the inactivity rule (owner decision
+# 2026-12-13): only chinadagudong / china_kis (12 / 7 messages in
+# 7 days when measured).  Ranking reports their counts but never
+# removes them for inactivity.
+KEPT_INACTIVITY_EXEMPT = frozenset({
+    "chinadagudong", "china_kis",
+})
+
+
+def kept_inactivity_min_posts(handle: str) -> int:
+    if handle in NEWS_FEEDING_KEPT_CHANNELS:
+        return NEWS_FEEDING_INACTIVITY_MIN_POSTS
+    return KEPT_INACTIVITY_MIN_POSTS
 FLAGS = ("primary", "provisional", "muted")
 
 # Backwards-compatible name for callers that imported the old constant.
@@ -386,6 +403,7 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
             1 for row in channel_rows
             if int(_row_value(row, "published_epoch")) >= inactivity_start)
         metrics["kept_inactivity_exempt"] = handle in KEPT_INACTIVITY_EXEMPT
+        metrics["kept_inactivity_min_posts"] = kept_inactivity_min_posts(handle)
         failures = rule_failures(metrics)
         existing_items[handle] = {
             "kind": "existing",
@@ -415,7 +433,8 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
         covered_fingerprints.update(item["fingerprints"])
 
     def kept_inactive(item: Dict[str, Any]) -> bool:
-        # The sole kept-removal path: <100 messages in 7 completed days,
+        # The sole kept-removal path: below the channel's threshold
+        # (50 news-feeding / 100 other kept) in 7 completed days,
         # only with archive coverage over the whole window (a channel just
         # added has no archive yet and must not read as inactive).
         if not item["pinned"] or item["handle"] in KEPT_INACTIVITY_EXEMPT:
@@ -424,7 +443,8 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
         inactivity_start = win["end"] - KEPT_INACTIVITY_DAYS * 86400
         if covered is None or int(covered) > inactivity_start:
             return False
-        return item["metrics"].get("posts_7d", 0) < KEPT_INACTIVITY_MIN_POSTS
+        return (item["metrics"].get("posts_7d", 0)
+                < kept_inactivity_min_posts(item["handle"]))
 
     pinned = [existing_items[h] for h in contenders if existing_items[h]["pinned"]]
     pinned.sort(key=lambda item: item["handle"])
@@ -508,7 +528,7 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
             reasons = [{
                 "code": "kept_inactive",
                 "detail": (f"유지 채널 비활성: 최근 7일 {item['metrics'].get('posts_7d', 0)}건"
-                           f" (< {KEPT_INACTIVITY_MIN_POSTS}건)"),
+                           f" (< {kept_inactivity_min_posts(handle)}건)"),
             }]
             drop_kind = "kept_inactive"
         elif item["rule_failures"]:
