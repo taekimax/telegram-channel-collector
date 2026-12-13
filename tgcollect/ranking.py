@@ -66,10 +66,10 @@ BUSY_LONG_SHARE_BELOW = 0.30
 EXCLUSION_DAYS = 28
 KEPT_INACTIVITY_DAYS = 7
 KEPT_INACTIVITY_MIN_POSTS = 100
-# Held from the inactivity rule pending an owner decision (2026-12-13):
-# the china-tab channels measured 174 / 12 / 7 messages in 7 days and
-# tnbfolio 92 — the owner designated them kept the same day, so ranking
-# reports their counts but does not remove them until he decides.
+# Permanently exempt from the inactivity rule (owner decision
+# 2026-12-13): the china-tab channels measured 174 / 12 / 7 messages in
+# 7 days and tnbfolio 92 — the owner confirmed all four stay exempt, so
+# ranking reports their counts but never removes them for inactivity.
 KEPT_INACTIVITY_EXEMPT = frozenset({
     "chinastockrestaurant8", "chinadagudong", "china_kis", "tnbfolio",
 })
