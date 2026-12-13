@@ -6,7 +6,7 @@
 # inactive — news-feeding channels (뉴스라인 + 중국 탭) and tnbfolio below
 # 50 messages in 7 days, other kept channels below 100. Volume caps and
 # the other ranking rules never remove a kept channel. Only
-# chinadagudong and china_kis are exempt (KEPT_INACTIVITY_EXEMPT).
+# chinadagudong, china_kis and kgrowth are exempt (KEPT_INACTIVITY_EXEMPT).
 hanachina            # 하나 중국/신흥국 전략 김경환 — 뉴스라인 유지
 darthacking          # AWAKE 실시간 주식 공시 정리 — 뉴스라인 유지
 kimchiterminal       # 김치터미널 — 뉴스라인 소스 보호
@@ -21,3 +21,4 @@ bioha1228            # (사)바이오헬스케어협회 — 바이오 커버리�
 butler_works         # 버틀러 - 증권사 리포트 요약 — 리포트 공유 커버리지 1위 유지
 ked_epic_ai          # epic AI - 투자 어시스턴트 — 리포트 공유 커버리지 2위 유지
 awake_realtimecheck  # AWAKE - 52주 신고가 모니터링 — 리포트 공유 커버리지 3위 유지
+kgrowth              # 성장금융브리핑(VC/PE) — 제한 없는 유지 (2026-12-13 소유자 지시)

@@ -80,11 +80,12 @@ NEWS_FEEDING_KEPT_CHANNELS = frozenset({
 })
 NEWS_FEEDING_INACTIVITY_MIN_POSTS = 50
 # Permanently exempt from the inactivity rule (owner decision
-# 2026-12-13): only chinadagudong / china_kis (12 / 7 messages in
-# 7 days when measured).  Ranking reports their counts but never
-# removes them for inactivity.
+# 2026-12-13): chinadagudong / china_kis (12 / 7 messages in 7 days
+# when measured) and kgrowth (added as a no-limit kept channel the
+# same day).  Ranking reports their counts but never removes them
+# for inactivity.
 KEPT_INACTIVITY_EXEMPT = frozenset({
-    "chinadagudong", "china_kis",
+    "chinadagudong", "china_kis", "kgrowth",
 })
 
 

@@ -14,20 +14,22 @@
   유지하고 증권사 채널에 별도 목록·정원·선정 규칙을 두지 않는다.
 - 고정(kept) 채널은 규칙과 정원 경쟁에서 제외되지 않는다. 고정 목록은
   `seeds/kept.txt`에 있어 어느 에이전트·VM에 설치해도 같은 채널이 유지된다.
-  유지 채널은 14개다(2026-12-13 확장): hanachina, darthacking,
+  유지 채널은 15개다(2026-12-13 확장): hanachina, darthacking,
   kimchiterminal, quantum_algo, bbanjil, infomarketopen(뉴스라인),
   tnbfolio(일반 피드, 2026-12-13 뉴스라인에서 제외),
   chinastockrestaurant8, chinadagudong, china_kis(중국 탭 전용),
   bioha1228(바이오 커버리지), butler_works, ked_epic_ai,
   awake_realtimecheck(증권사 리포트 공유 커버리지 상위 3개: 14일 리포트성
-  글 등장 증권사 28·26·23개사). 유지 채널 제거 규칙(2026-12-13 소유자
+  글 등장 증권사 28·26·23개사), kgrowth(성장금융브리핑(VC/PE), 제한 없는
+  유지, 2026-12-13 소유자 지시). 유지 채널 제거 규칙(2026-12-13 소유자
   결정): 비활성일 때만 제거한다. 뉴스 피딩 채널(뉴스라인+중국 탭)과
   tnbfolio는 7일 50건 미만, 그 밖의 유지 채널은 7일 100건 미만이 기준이다
   (2026-12-13 소유자 결정으로 뉴스 피딩 기준을 100건에서 50건으로 하향).
   볼륨 상한이나 다른 랭킹 규칙으로 유지 채널을 빼지 않는다. 아카이브
   커버리지가 7일 창 전체를 덮을 때만 판정한다(새로 추가된 채널은 제외).
-  비활성 제거 예외는 chinadagudong·china_kis 두 개뿐이다(7일 실측
-  12·7건, 2026-12-13; `KEPT_INACTIVITY_EXEMPT`). tnbfolio는 뉴스라인에서
+  비활성 제거 예외는 chinadagudong·china_kis·kgrowth 세 개다
+  (chinadagudong·china_kis 7일 실측 12·7건, 2026-12-13; kgrowth는
+  제한 없는 유지로 추가; `KEPT_INACTIVITY_EXEMPT`). tnbfolio는 뉴스라인에서
   제외돼 일반 피드에 들어가며 7일 50건 제한을 적용받는다.
   stocknews24h는 소유자 지시로
   muted 비활성화했다.
