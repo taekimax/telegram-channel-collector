@@ -129,7 +129,7 @@ class RankingTest(unittest.TestCase):
             post("good", 900, self.start + 100, fwd="muted_one", fwd_id=1)], BASE)
         report = rank_channels(self.store, self.channels, BASE)
         # Owner rule 2026-12-13: a kept channel is removed only for
-        # inactivity (<100 messages in 7 days) — pinned_quiet qualifies.
+        # inactivity (<50 messages in 7 days) — pinned_quiet qualifies.
         self.assertEqual([s["handle"] for s in report["selected"]], ["good"])
         self.assertEqual([(d["handle"], d["drop_kind"]) for d in report["drops"]],
                          [("pinned_quiet", "kept_inactive")])
@@ -150,7 +150,7 @@ class RankingTest(unittest.TestCase):
         for handle in ("kept_one", "kept_two", "gen_a", "gen_b", "gen_c"):
             self.add_channel(handle)
             self.complete(handle)
-            # >=100 posts inside the last 7 days so kept channels stay kept
+            # >=50 posts inside the last 7 days so kept channels stay kept
             self.add_posts(handle, 240, spacing=4500)
         report = rank_channels(self.store, self.channels, BASE,
                                kept={"kept_one", "kept_two"})
@@ -192,8 +192,8 @@ class RankingTest(unittest.TestCase):
         self.assertEqual(report["drops"], [])
 
     def test_kept_inactivity_exempt_and_uncovered(self):
-        # chinadagudong/china_kis are the only exempt kept channels, even
-        # below 50 messages/7d; a kept channel with no archive coverage yet is
+        # chinadagudong/china_kis/kgrowth are the only exempt kept channels,
+        # even below 50 messages/7d; a kept channel with no archive coverage yet is
         # never read as inactive.
         self.add_channel("china_kis", pinned=True)
         self.add_channel("brand_new_kept", pinned=True)
@@ -208,10 +208,11 @@ class RankingTest(unittest.TestCase):
         self.assertEqual(report["drops"], [])
 
 
-    def test_news_feeding_kept_threshold_is_50(self):
-        # Owner 2026-12-13: news-feeding kept channels and tnbfolio use
-        # 50-in-7-days; other kept channels keep the 100 threshold.
-        cases = {"kimchiterminal": 75, "tnbfolio": 49, "bioha1228": 75}
+    def test_kept_inactivity_threshold_is_50_unified(self):
+        # Owner 2026-12-13 (unified): every conditional kept channel uses
+        # the same 50-in-7-days threshold, news-feeding or not.
+        cases = {"kimchiterminal": 75, "tnbfolio": 49, "bioha1228": 75,
+                 "butler_works": 49}
         for handle in cases:
             self.add_channel(handle, pinned=True)
         self.add_channel("good")
@@ -225,16 +226,19 @@ class RankingTest(unittest.TestCase):
         self.add_posts("good", 10)
         report = rank_channels(self.store, self.channels, BASE)
         selected = [s["handle"] for s in report["selected"]]
-        self.assertIn("kimchiterminal", selected)   # 75 >= 50
+        self.assertIn("kimchiterminal", selected)   # 75 >= 50 (news-feeding)
         self.assertNotIn("tnbfolio", selected)      # 49 < 50, not exempt
-        self.assertNotIn("bioha1228", selected)     # 75 < 100 (other kept)
+        self.assertIn("bioha1228", selected)        # 75 >= 50 (other kept)
+        self.assertNotIn("butler_works", selected)  # 49 < 50 (other kept)
         drops = {d["handle"]: d for d in report["drops"]}
         self.assertEqual(drops["tnbfolio"]["drop_kind"], "kept_inactive")
         self.assertIn("< 50건", drops["tnbfolio"]["reasons"][0]["detail"])
-        self.assertIn("< 100건", drops["bioha1228"]["reasons"][0]["detail"])
+        self.assertEqual(drops["butler_works"]["drop_kind"], "kept_inactive")
+        self.assertIn("< 50건", drops["butler_works"]["reasons"][0]["detail"])
         rows = {r["handle"]: r for r in report["existing"]}
         self.assertFalse(rows["tnbfolio"]["metrics"]["kept_inactivity_exempt"])
         self.assertEqual(rows["tnbfolio"]["metrics"]["kept_inactivity_min_posts"], 50)
+        self.assertEqual(rows["bioha1228"]["metrics"]["kept_inactivity_min_posts"], 50)
 
     def test_greedy_unique_content_beats_duplicate_volume(self):
         self.channels.settings["max_active"] = 2

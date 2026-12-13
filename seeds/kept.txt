@@ -3,8 +3,8 @@
 # One handle per line, # starts a comment. To un-keep a channel, remove its
 # line here (a local `channels unpin` does not override this list).
 # Removal rule (owner 2026-12-13): a kept channel is removed only when it is
-# inactive — news-feeding channels (뉴스라인 + 중국 탭) and tnbfolio below
-# 50 messages in 7 days, other kept channels below 100. Volume caps and
+# inactive — every conditional kept channel below 50 messages in 7 days
+# (one unified threshold, no per-group split). Volume caps and
 # the other ranking rules never remove a kept channel. Only
 # chinadagudong, china_kis and kgrowth are exempt (KEPT_INACTIVITY_EXEMPT).
 hanachina            # 하나 중국/신흥국 전략 김경환 — 뉴스라인 유지
