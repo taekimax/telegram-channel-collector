@@ -17,7 +17,7 @@ is never a fixed total.  Every decision is based on the last 14 *completed* KST 
   2026-12-13): fewer than 100 messages in the last 7 completed KST days,
   judged only when archive coverage spans that whole window.  Volume caps
   and the other rules never remove a kept channel.  Channels in
-  ``KEPT_INACTIVITY_EXEMPT`` are held pending an owner decision.
+  ``KEPT_INACTIVITY_EXEMPT`` are exempt by owner decision.
 * Manually muted channels are sticky: they are never scored, selected, or
   rediscovered.  Manually disabled channels are likewise left untouched.
   Blocked channels are never candidates.
@@ -67,11 +67,13 @@ EXCLUSION_DAYS = 28
 KEPT_INACTIVITY_DAYS = 7
 KEPT_INACTIVITY_MIN_POSTS = 100
 # Permanently exempt from the inactivity rule (owner decision
-# 2026-12-13): the china-tab channels measured 174 / 12 / 7 messages in
-# 7 days and tnbfolio 92 — the owner confirmed all four stay exempt, so
-# ranking reports their counts but never removes them for inactivity.
+# 2026-12-13): chinadagudong / china_kis measured 12 / 7 messages in
+# 7 days and tnbfolio 92 — those three stay exempt, so ranking reports
+# their counts but never removes them for inactivity.
+# chinastockrestaurant8 (174 in 7 days) is NOT exempt: the owner
+# directed the 100-in-7-days rule to apply to it.
 KEPT_INACTIVITY_EXEMPT = frozenset({
-    "chinastockrestaurant8", "chinadagudong", "china_kis", "tnbfolio",
+    "chinadagudong", "china_kis", "tnbfolio",
 })
 FLAGS = ("primary", "provisional", "muted")
 
