@@ -129,7 +129,10 @@ owner-authorized exception described below; do not improvise other unattended ch
 - `tgc channels block <ch> --reason "..."` removes and keeps it out of future suggestions.
   `unblock` reverses it.
 - `tgc channels pin <ch>` marks a kept channel: autonomous ranking never drops it for a rule
-  failure or cap eviction. `disable`/`enable` pauses and resumes a channel without removing it.
+  failure or cap eviction. The one exception is inactivity: a conditional kept channel below
+  50 messages in the last 7 days is removed (the same 50 for every conditional kept channel);
+  chinadagudong, china_kis and kgrowth are fixed and have no count limit. `disable`/`enable`
+  pauses and resumes a channel without removing it.
   Kept channels also ship with the repo in `seeds/kept.txt`, pinned on every install so ranking
   behaves the same across agents and VMs; a local pin adds to that list.
 - A manually muted flag is sticky. Autonomous ranking never scores, selects, or rediscovers it.
