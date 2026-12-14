@@ -139,7 +139,8 @@ class ParserMediaTest(unittest.TestCase):
                  + '<a class="tgme_widget_message_link_preview" href="https://example.com/a">'
                  f'<i class="link_preview_image" style="background-image:url(\'{CDN}large.jpg\')"></i>'
                  '<div class="link_preview_site_name accent_color">EXAMPLE</div>'
-                 '<div class="link_preview_title">제목</div></a>')
+                 '<div class="link_preview_title">&quot;제목&quot;</div>'
+                 '<div class="link_preview_description">설명</div></a>')
         right = (text("기사")
                  + '<a class="tgme_widget_message_link_preview" href="https://example.com/b">'
                  f'<i class="link_preview_right_image" style="background-image:url(\'{CDN}right.jpg\')"></i>'
@@ -148,9 +149,16 @@ class ParserMediaTest(unittest.TestCase):
                     + '<a class="tgme_widget_message_link_preview" href="https://example.com/c">'
                     '<div class="link_preview_title">제목만</div></a>')
         posts = self.parse((1, large), (2, right), (3, no_image))
-        self.assertEqual(posts[0].media, [{"type": "link_preview", "url": CDN + "large.jpg"}])
-        self.assertEqual(posts[1].media, [{"type": "link_preview", "url": CDN + "right.jpg"}])
-        self.assertEqual(posts[2].media, [])
+        self.assertEqual(posts[0].media, [{"type": "link_preview", "url": CDN + "large.jpg",
+                                           "title": '"제목"', "site_name": "EXAMPLE",
+                                           "description": "설명",
+                                           "href": "https://example.com/a"}])
+        self.assertEqual(posts[1].media, [{"type": "link_preview", "url": CDN + "right.jpg",
+                                           "title": "제목", "href": "https://example.com/b"}])
+        # no image: the preview is kept for its title alone
+        self.assertEqual(posts[2].media, [{"type": "link_preview", "url": None,
+                                           "title": "제목만",
+                                           "href": "https://example.com/c"}])
         self.assertFalse(any(p.has_photo for p in posts))
         self.assertFalse(any(p.hidden for p in posts))
 

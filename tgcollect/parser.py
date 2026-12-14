@@ -18,7 +18,9 @@ posts are read by CSS class, the same selectors a browser would use:
                keeps poster and duration with a null url. A <video> that is
                autoplay+muted+loop is a GIF.
 - link image: .tgme_widget_message_link_preview holding a .link_preview_image
-               or .link_preview_right_image `background-image`
+               or .link_preview_right_image `background-image`, plus the
+               preview's own .link_preview_site_name / _title / _description
+               text and its href (the article address)
 - document:   .tgme_widget_message_document (title + size text only; never downloaded)
 - hidden:     a post with no body and no media, only the
                .message_media_not_supported_wrap placeholder ("Please open
@@ -172,7 +174,11 @@ class Post:
     edited: bool = False
     # Addresses only, in document order. Each item is one of:
     #   {"type": "photo", "url": <CDN address>}          (an album: one per photo)
-    #   {"type": "link_preview", "url": <address>}
+    #   {"type": "link_preview", "url": <image address or None>,
+    #    "title": ..., "site_name": ..., "description": ..., "href": ...}
+    #    (the preview's text rides along: a link-only post's headline is the
+    #    article title Telegram already fetched; url is None when the preview
+    #    carries no image, and the item is kept for its title alone)
     #   {"type": "video", "url": <mp4 address or None>, "poster": ..., "duration": ...}
     #   {"type": "gif", "url": <mp4 address>, "poster": ...}
     # poster/duration appear only when the page carries them; duration is the
@@ -423,9 +429,20 @@ def extract_media(node: Element) -> List[Dict[str, Any]]:
             media.append(_video_item(el, el.find(tag="video")))
         elif el.has_class("tgme_widget_message_link_preview"):
             image_el = el.find("link_preview_image") or el.find("link_preview_right_image")
-            url = _background_image(image_el)
-            if url:
-                media.append({"type": "link_preview", "url": url})
+            item: Dict[str, Any] = {"type": "link_preview",
+                                    "url": _background_image(image_el)}
+            for key, cls in (("title", "link_preview_title"),
+                             ("site_name", "link_preview_site_name"),
+                             ("description", "link_preview_description")):
+                part = el.find(cls)
+                text = normalize_text(part.raw_text()) if part is not None else ""
+                if text:
+                    item[key] = text
+            href = (el.attrs.get("href") or "").strip()
+            if href:
+                item["href"] = href
+            if item["url"] or item.get("title"):
+                media.append(item)
         elif el.tag == "video" and not _has_ancestor(el, "tgme_widget_message_video_player") \
                 and not _has_ancestor(el, "tgme_widget_message_link_preview"):
             # A <video> outside a player (a grouped item, a round video): its
