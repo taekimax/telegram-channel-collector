@@ -71,7 +71,8 @@ def review(store: Store, channels: ChannelList, now: int) -> Dict[str, Any]:
         posts = by_channel.get(handle, [])
         state = states.get(handle, {})
         covered = state.get("covered_since")
-        complete = covered is not None and covered <= win["start"]
+        complete = (covered is not None and covered <= win["start"]
+                    and state.get("pending_before_id") is None)
         lengths = [_visible_len(r["text"]) for r in posts]
         n = len(posts)
         short = sum(1 for x in lengths if x < SHORT_POST_CHARS)
@@ -97,7 +98,7 @@ def review(store: Store, channels: ChannelList, now: int) -> Dict[str, Any]:
         failures = int(state.get("consecutive_failures") or 0)
         if failures >= FAILURE_ALERT_AFTER:
             problems.append({"handle": handle, "issue": f"수집 {failures}회 연속 실패 ({state.get('last_error')})"})
-        elif state.get("last_error") == "page_limit":
+        elif state.get("pending_before_id") is not None or state.get("last_error") == "page_limit":
             problems.append({"handle": handle, "issue": "게시량이 많아 30일치를 다 읽지 못함"})
         report = {
             "handle": handle, "title": state.get("title") or entry.get("title"),

@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from .parser import Post, canonical_handle, canonical_key, epoch_to_iso, iso_to_epoch, text_hash
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
@@ -53,7 +53,9 @@ CREATE TABLE IF NOT EXISTS channel_state (
     consecutive_failures INTEGER NOT NULL DEFAULT 0,
     last_success_at TEXT,
     last_attempt_at TEXT,
-    last_error TEXT
+    last_error TEXT,
+    pending_before_id INTEGER,
+    pending_top_id INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -131,7 +133,8 @@ class Store:
         Schema 2 adds the two identity columns and one index each, then fills them
         for the rows stored before them. Schema 3 adds media_json and hidden; the
         rows already stored keep NULL / 0 there until a later run reads their page
-        again and upsert_posts fills them in. The columns are additive and every row
+        again and upsert_posts fills them in. Schema 4 adds a pending channel walk
+        separately from its fully covered head. The columns are additive and every row
         keeps its `(handle, post_id)`, so a half-written upgrade cannot lose a post:
         the hourly cursor (`newest_post_id`) and the 30-day statistics still read
         the same rows, and a run that starts mid-upgrade finds the columns there.
@@ -145,6 +148,14 @@ class Store:
                     added = True
                 except sqlite3.OperationalError:
                     pass                      # another process added it first
+        state_columns = {row[1] for row in self.db.execute("PRAGMA table_info(channel_state)")}
+        for name in ("pending_before_id", "pending_top_id"):
+            if name not in state_columns:
+                try:
+                    self.db.execute("ALTER TABLE channel_state ADD COLUMN %s INTEGER" % name)
+                except sqlite3.OperationalError:
+                    if name not in {row[1] for row in self.db.execute("PRAGMA table_info(channel_state)")}:
+                        raise
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_messages_canonical ON messages (canonical_key)")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_messages_text_hash ON messages (text_hash)")
         row = self.db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
@@ -305,7 +316,7 @@ class Store:
         if row is None:
             return {"handle": handle, "title": None, "newest_post_id": None, "covered_since": None,
                     "consecutive_failures": 0, "last_success_at": None, "last_attempt_at": None,
-                    "last_error": None}
+                    "last_error": None, "pending_before_id": None, "pending_top_id": None}
         return dict(row)
 
     def all_states(self) -> Dict[str, Dict[str, Any]]:
@@ -314,14 +325,15 @@ class Store:
     def save_state(self, state: Dict[str, Any]) -> None:
         self.db.execute(
             """INSERT INTO channel_state (handle, title, newest_post_id, covered_since, consecutive_failures,
-                    last_success_at, last_attempt_at, last_error)
+                    last_success_at, last_attempt_at, last_error, pending_before_id, pending_top_id)
                VALUES (:handle, :title, :newest_post_id, :covered_since, :consecutive_failures,
-                    :last_success_at, :last_attempt_at, :last_error)
+                    :last_success_at, :last_attempt_at, :last_error, :pending_before_id, :pending_top_id)
                ON CONFLICT(handle) DO UPDATE SET title=excluded.title, newest_post_id=excluded.newest_post_id,
                     covered_since=excluded.covered_since, consecutive_failures=excluded.consecutive_failures,
                     last_success_at=excluded.last_success_at, last_attempt_at=excluded.last_attempt_at,
-                    last_error=excluded.last_error""",
-            state,
+                    last_error=excluded.last_error, pending_before_id=excluded.pending_before_id,
+                    pending_top_id=excluded.pending_top_id""",
+            {"pending_before_id": None, "pending_top_id": None, **state},
         )
         self.db.commit()
 

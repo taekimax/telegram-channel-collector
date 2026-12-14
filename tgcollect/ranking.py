@@ -413,7 +413,8 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
         for row in channel_rows:
             fingerprints.update(post_fingerprints(row))
         covered = states.get(handle, {}).get("covered_since")
-        complete = covered is not None and int(covered) <= win["start"]
+        complete = (covered is not None and int(covered) <= win["start"]
+                    and states.get(handle, {}).get("pending_before_id") is None)
         metrics = _metrics(channel_rows, fingerprints, complete)
         inactivity_start = win["end"] - KEPT_INACTIVITY_DAYS * 86400
         metrics["posts_7d"] = sum(
@@ -464,7 +465,8 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
         if not item["pinned"] or item["handle"] in KEPT_INACTIVITY_EXEMPT:
             return False
         state = states.get(item["handle"], {})
-        if str(state.get("last_error") or "").startswith("not_korean"):
+        if (state.get("pending_before_id") is not None or
+                str(state.get("last_error") or "").startswith("not_korean")):
             return False
         last_success = _parse_epoch(state.get("last_success_at"))
         if last_success is None or last_success < win["end"]:

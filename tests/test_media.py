@@ -318,9 +318,9 @@ class MediaMigrationTest(unittest.TestCase):
     def test_schema2_database_gains_media_columns_in_place(self):
         store = Store(self.path)
         try:
-            self.assertEqual(SCHEMA_VERSION, 3)
+            self.assertEqual(SCHEMA_VERSION, 4)
             self.assertEqual(store.db.execute(
-                "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "3")
+                "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "4")
             columns = {r[1]: r[2] for r in store.db.execute("PRAGMA table_info(messages)")}
             self.assertEqual(columns["media_json"], "TEXT")
             self.assertEqual(columns["hidden"], "INTEGER")

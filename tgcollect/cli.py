@@ -568,6 +568,10 @@ def check_status(app: App) -> Dict[str, Any]:
         st = states.get(c["handle"], {})
         if int(st.get("consecutive_failures") or 0) >= FAILURE_ALERT_AFTER:
             problems.append(f"{c['handle']}: {st['consecutive_failures']}회 연속 실패 ({st.get('last_error')})")
+        if st.get("pending_before_id") is not None or st.get("last_error") == "page_limit":
+            problems.append(f"{c['handle']}: 저장 범위가 아직 완전하지 않습니다 (page_limit).")
+        if st.get("last_error") == "run_deadline":
+            problems.append(f"{c['handle']}: 제한 시간 안에 수집하지 못했습니다 (run_deadline).")
     counts = store.counts()
     limit = now - channels.settings["retention_days"] * 86400 - 3600
     if counts["oldest_epoch"] is not None and counts["oldest_epoch"] < limit:

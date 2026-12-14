@@ -92,6 +92,7 @@ class ChannelRead:
     pages: int = 0
     posts: List[Post] = field(default_factory=list)
     top_id: Optional[int] = None
+    next_before: Optional[int] = None
     oldest_epoch: Optional[int] = None
     done_reason: Optional[str] = None   # cutoff | known | exhausted | None (=page limit)
     title: Optional[str] = None
@@ -103,7 +104,8 @@ def read_channel(fetcher, handle: str, cutoff: int, known_newest: Optional[int],
                  sleep: Callable[[float], None] = time.sleep,
                  korean_only: bool = False, min_hangul_ratio: float = 0.3,
                  deadline: Optional[float] = None,
-                 clock: Callable[[], float] = time.time) -> ChannelRead:
+                 clock: Callable[[], float] = time.time,
+                 before_id: Optional[int] = None) -> ChannelRead:
     """Walk a channel's preview newest → older and keep what is inside the window.
 
     It stops at whichever comes first:
@@ -124,8 +126,8 @@ def read_channel(fetcher, handle: str, cutoff: int, known_newest: Optional[int],
     page's own fetch time is bounded by the fetcher's total cap.
     """
     read = ChannelRead(handle=handle)
-    before: Optional[int] = None
-    previous_oldest: Optional[int] = None
+    before = before_id
+    previous_oldest = before_id
     seen: Dict[int, Post] = {}
     try:
         while read.pages < max_pages:
@@ -147,7 +149,7 @@ def read_channel(fetcher, handle: str, cutoff: int, known_newest: Optional[int],
             # Korean-only gate: check the newest page before keeping anything.
             # A channel that drifted to mostly non-Korean is skipped for this
             # run (per-run skip, retried next hour); it is not removed here.
-            if read.pages == 1 and korean_only:
+            if read.pages == 1 and korean_only and before_id is None:
                 ratio = hangul_ratio([p.text for p in page.posts])
                 if ratio is None or ratio < min_hangul_ratio:
                     shown = "-" if ratio is None else f"{ratio:.0%}"
@@ -181,6 +183,7 @@ def read_channel(fetcher, handle: str, cutoff: int, known_newest: Optional[int],
                 read.done_reason = "exhausted"
                 break
             before = oldest_id
+            read.next_before = oldest_id
     except PageError as exc:
         read.status = "failed"
         read.error = exc.code
@@ -213,13 +216,24 @@ def apply_read(store: Store, state: Dict, read: ChannelRead, now: int,
         result.new = counts["new"]
         result.updated = counts["updated"]
 
+    pending_before = state.get("pending_before_id")
+    head = max(state.get("pending_top_id") or 0, read.top_id or 0) or None
     if read.done_reason is None:
-        # Page limit reached before the window was covered: keep what we read, note the gap.
+        # The fetched rows are useful, but the verified head must not move until
+        # this walk bridges the gap. Resume below the last page next run.
         result.status = "partial"
         result.warnings.append("page_limit")
-        state["covered_since"] = _earliest(covered_since, read.oldest_epoch)
+        state["pending_before_id"] = read.next_before
+        state["pending_top_id"] = head
+        # An old page_limit had already advanced its head past the gap. Keep
+        # ignoring it across subsequent pages in a repair started by _walk_head.
+        if state.get("last_error") == "page_limit" and pending_before is None:
+            state["newest_post_id"] = None
         state["last_error"] = "page_limit"
-    elif read.done_reason == "cutoff":
+        state["consecutive_failures"] = 0
+        store.save_state(state)
+        return result
+    if read.done_reason == "cutoff":
         # Everything from the cutoff to now is stored.
         state["covered_since"] = cutoff
         state["last_error"] = None
@@ -230,8 +244,10 @@ def apply_read(store: Store, state: Dict, read: ChannelRead, now: int,
     else:  # exhausted — the channel has nothing older than what it holds
         state["covered_since"] = cutoff
         state["last_error"] = None
-    if read.top_id is not None:
-        state["newest_post_id"] = max(read.top_id, known_newest or 0)
+    if head is not None:
+        state["newest_post_id"] = max(head, known_newest or 0)
+    state["pending_before_id"] = None
+    state["pending_top_id"] = None
     state["consecutive_failures"] = 0
     state["last_success_at"] = epoch_to_iso(now)
     store.save_state(state)
@@ -243,12 +259,20 @@ def _earliest(*values: Optional[int]) -> Optional[int]:
     return min(present) if present else None
 
 
+def _walk_head(state: Dict) -> Optional[int]:
+    # A visible page_limit written by schema 3 did not keep its resume location;
+    # replay that walk from the head without trusting the old high-water mark.
+    if state.get("last_error") == "page_limit" and not state.get("pending_before_id"):
+        return None
+    return state.get("newest_post_id")
+
+
 def _skipped_result(store: Store, state: Dict, read: ChannelRead) -> ChannelResult:
     """A skipped read (deadline, Korean-only gate): nothing stored, failure count untouched."""
     result = ChannelResult(handle=read.handle, status="skipped", error=read.error,
                            pages=read.pages, warnings=list(read.warnings))
-    if read.error == "not_korean":
-        state["last_error"] = read.warnings[0] if read.warnings else "not_korean"
+    if read.error in ("not_korean", "run_deadline"):
+        state["last_error"] = read.warnings[0] if read.warnings else read.error
         store.save_state(state)
     return result
 
@@ -262,10 +286,10 @@ def collect_channel(store: Store, fetcher, handle: str, retention_days: int, now
     state = store.state(handle)
     state["last_attempt_at"] = epoch_to_iso(now)
     cutoff = now - retention_days * 86400
-    read = read_channel(fetcher, handle, cutoff, state.get("newest_post_id"),
+    read = read_channel(fetcher, handle, cutoff, _walk_head(state),
                         max_pages=max_pages, korean_only=korean_only,
                         min_hangul_ratio=min_hangul_ratio,
-                        deadline=deadline, clock=clock)
+                        deadline=deadline, clock=clock, before_id=state.get("pending_before_id"))
     if read.status == "skipped":
         return _skipped_result(store, state, read)
     return apply_read(store, state, read, now, retention_days)
@@ -357,10 +381,11 @@ def run_collection(store: Store, channels: ChannelList, fetcher, now: Optional[i
     def read(handle: str) -> ChannelRead:
         if clock() - started > deadline_seconds:
             return ChannelRead(handle=handle, status="skipped", error="run_deadline")
-        return read_channel(fetcher, handle, cutoff, states[handle].get("newest_post_id"),
+        return read_channel(fetcher, handle, cutoff, _walk_head(states[handle]),
                             page_gap=page_gap, korean_only=korean_only,
                             min_hangul_ratio=min_ratio,
-                            deadline=started + deadline_seconds, clock=clock)
+                            deadline=started + deadline_seconds, clock=clock,
+                            before_id=states[handle].get("pending_before_id"))
 
     if workers > 1 and len(targets) > 1:
         by_handle: Dict[str, ChannelResult] = {}
@@ -387,9 +412,11 @@ def run_collection(store: Store, channels: ChannelList, fetcher, now: Optional[i
                                          started, retention))
     pruned = store.prune(retention, started) if prune else 0
     failed = [r for r in results if r.status in ("failed", "skipped")]
+    partial = sum(r.status == "partial" for r in results)
     summary = {
         "channels": len(results),
         "failed": len(failed),
+        "partial": partial,
         "new": sum(r.new for r in results),
         "updated": sum(r.updated for r in results),
         "pages": sum(r.pages for r in results),
@@ -397,7 +424,8 @@ def run_collection(store: Store, channels: ChannelList, fetcher, now: Optional[i
         "detail": {r.handle: {"status": r.status, "error": r.error, "new": r.new, "pages": r.pages,
                               "warnings": r.warnings} for r in results},
     }
-    status = "ok" if not failed else ("failed" if len(failed) == len(results) else "partial")
+    status = ("failed" if failed and len(failed) == len(results)
+              else "partial" if failed or partial else "ok")
     store.finish_run(run_id, int(clock()), status, summary)
     summary["status"] = status
     summary["run_id"] = run_id
