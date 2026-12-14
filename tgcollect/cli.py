@@ -364,6 +364,29 @@ def parse_since(value: str) -> int:
     return int(parsed.timestamp())
 
 
+def cmd_post_text(app: App, args) -> int:
+    """One post's text off its channel's public page (a forward's source).
+
+    Read-only: nothing is stored. The page ending at the post is fetched
+    through the same fetcher/parser as collection, so t.me is parsed in
+    exactly one place. An unreadable or textless post answers empty text.
+    """
+    h = canonical_handle(args.handle)
+    if h is None or int(args.post_id) <= 0:
+        print("채널 주소나 글번호를 이해하지 못했습니다.")
+        return 1
+    try:
+        page = fetch_page(app.get_fetcher(), h, before=int(args.post_id) + 1)
+    except PageError as exc:
+        out({"handle": h, "post_id": int(args.post_id), "text": "", "error": exc.code})
+        return 0
+    post = next((x for x in page.posts if x.post_id == int(args.post_id)), None)
+    out({"handle": h, "post_id": int(args.post_id),
+         "text": post.text if post else "",
+         "hidden": bool(post.hidden) if post else False})
+    return 0
+
+
 def cmd_recent(app: App, args) -> int:
     store = app.store()
     since = app.now() - int(args.hours * 3600)
@@ -596,6 +619,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_probe)
 
+    s = sub.add_parser("post-text", help="공개 페이지에서 글 하나의 본문 읽기 (저장 안 함)")
+    s.add_argument("handle")
+    s.add_argument("post_id", type=int)
+    s.set_defaults(func=cmd_post_text)
     s = sub.add_parser("recent", help="저장된 글 읽기")
     s.add_argument("--hours", type=float, default=24)
     s.add_argument("--since", default=None,
