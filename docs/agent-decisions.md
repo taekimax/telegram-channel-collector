@@ -14,13 +14,13 @@
   유지하고 증권사 채널에 별도 목록·정원·선정 규칙을 두지 않는다.
 - 고정(kept) 채널은 규칙과 정원 경쟁에서 제외되지 않는다. 고정 목록은
   `seeds/kept.txt`에 있어 어느 에이전트·VM에 설치해도 같은 채널이 유지된다.
-  유지 채널은 15개다(2026-12-13 확장): hanachina, darthacking,
+  유지 채널은 14개다(2026-12-13 확장, 2026-12-15 butler_works 차단으로 15→14): hanachina, darthacking,
   kimchiterminal, quantum_algo, bbanjil, infomarketopen(뉴스라인),
   tnbfolio(일반 피드, 2026-12-13 뉴스라인에서 제외),
   chinastockrestaurant8, chinadagudong, china_kis(중국 탭 전용),
-  bioha1228(바이오 커버리지), butler_works, ked_epic_ai,
-  awake_realtimecheck(증권사 리포트 공유 커버리지 상위 3개: 14일 리포트성
-  글 등장 증권사 28·26·23개사), kgrowth(성장금융브리핑(VC/PE), 제한 없는
+  bioha1228(바이오 커버리지), ked_epic_ai,
+  awake_realtimecheck(증권사 리포트 공유 커버리지 상위: 14일 리포트성
+  글 등장 증권사 26·23개사), kgrowth(성장금융브리핑(VC/PE), 제한 없는
   유지, 2026-12-13 소유자 지시). 유지 채널 제거 규칙(2026-12-13 소유자
   결정): 비활성일 때만 제거한다. 조건부 유지 채널 전부가 7일 50건 미만이면
   제거로 통일한다(2026-12-13 소유자 결정으로 채널군별 기준을 없앴다).
@@ -31,7 +31,9 @@
   제한 없는 유지로 추가; `KEPT_INACTIVITY_EXEMPT`). tnbfolio는 뉴스라인에서
   제외돼 일반 피드에 들어가며 같은 7일 50건 제한을 적용받는다.
   stocknews24h는 소유자 지시로
-  muted 비활성화했다.
+  muted 비활성화했다. butler_works(버틀러 - 증권사 리포트 요약)는
+  2026-12-15 소유자 지시로 차단(blocked)했다: 유지 목록에서 빼고
+  랭킹 후보로도 다시 들어오지 않는다. 다른 VM도 같은 차단을 적용한다.
   유지 채널은 일반 정원과 자동 교체 대상에서 제외되며, 전체 활성 수는 적격 유지
   채널 수에 따라 달라진다(전체 정원을 고정하지 않는다). 수동 차단·제외와 비공개
   전환은 그대로 존중한다.
