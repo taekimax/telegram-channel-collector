@@ -100,14 +100,18 @@ def review(store: Store, channels: ChannelList, now: int) -> Dict[str, Any]:
         elif state.get("last_error") == "page_limit":
             problems.append({"handle": handle, "issue": "게시량이 많아 30일치를 다 읽지 못함"})
         report = {
-            "handle": handle, "title": state.get("title") or entry.get("title"), "pinned": entry.get("pinned", False),
+            "handle": handle, "title": state.get("title") or entry.get("title"),
+            "pinned": channels.is_kept(entry),
             "posts": n, "short_share": round(short / n, 3) if n else None,
             "long_share": round(long_ / n, 3) if n else None, "busy_days": busy_days,
             "hangul_ratio": round(ratio, 3) if ratio is not None else None,
             "history_complete": complete, "reasons": reasons,
         }
         channel_reports.append(report)
-        if reasons and not entry.get("pinned"):
+        # Repo-kept channels are kept even without a local pin: never
+        # suggested for dropping here (ranking's inactivity rule is
+        # the only kept-removal path).
+        if reasons and not channels.is_kept(entry):
             drop.append({"handle": handle, "title": report["title"], "reasons": reasons})
 
     # Candidates: channels whose posts the managed channels forward, with real text.
@@ -124,7 +128,7 @@ def review(store: Store, channels: ChannelList, now: int) -> Dict[str, Any]:
                 removed_recent.add(item["handle"])
         except (KeyError, ValueError):
             continue
-    blocked = {b["handle"] for b in channels.blocked}
+    blocked = channels.barred_handles()
     shares: Dict[str, Dict[str, Any]] = {}
     for row in rows:
         origin = row["forward_handle"]

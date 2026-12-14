@@ -208,6 +208,9 @@ class Page:
     header_handle: Optional[str]
     has_history: bool
     has_more: bool
+    # Posts on the page that were skipped as individually broken (see
+    # parse_page): "post_skipped:<code>:<handle>/<id>" per skipped post.
+    warnings: List[str] = field(default_factory=list)
 
 
 def canonical_handle(value: str) -> Optional[str]:
@@ -225,7 +228,21 @@ def canonical_handle(value: str) -> Optional[str]:
 
 
 def iso_to_epoch(value: str) -> int:
-    return int(datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp())
+    """An ISO 8601 stamp to epoch seconds.
+
+    Our own stamps are UTC ``...Z``, but a hand-edited ``channels.json``
+    may carry an offset (``2027-01-09T04:12:07+09:00`` for an exclusion's
+    ``barred_until``); that must parse to the same instant instead of
+    failing and silently dropping the exclusion. A stamp with no offset
+    is read as UTC, as our own stamps are.
+    """
+    text = str(value).strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    parsed = datetime.fromisoformat(text)          # ValueError propagates
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return int(parsed.timestamp())
 
 
 def epoch_to_iso(value: float) -> str:
@@ -358,6 +375,22 @@ BACKGROUND_IMAGE_RE = re.compile(
     r"background-image\s*:\s*url\(\s*(['\"]?)(.*?)\1\s*\)", re.IGNORECASE)
 
 
+def safe_url(value: Optional[str]) -> Optional[str]:
+    """An address worth storing, or None.
+
+    Only http(s) addresses are kept (a protocol-relative ``//host/...``
+    is read as https). Anything else a page can carry — ``javascript:``,
+    ``data:``, ``tg:``, a bare relative path — is dropped rather than
+    stored for a reader to render as a link or media source.
+    """
+    url = (value or "").strip()
+    if url.startswith("//"):
+        url = "https:" + url
+    if url.lower().startswith(("https://", "http://")):
+        return url
+    return None
+
+
 def _background_image(el: Optional[Element]) -> Optional[str]:
     """The address in an element's `background-image:url('...')`, or None."""
     if el is None:
@@ -365,12 +398,7 @@ def _background_image(el: Optional[Element]) -> Optional[str]:
     match = BACKGROUND_IMAGE_RE.search(el.attrs.get("style", ""))
     if not match:
         return None
-    url = match.group(2).strip()
-    if url.startswith("//"):
-        url = "https:" + url
-    if url.startswith(("https://", "http://")):
-        return url
-    return None
+    return safe_url(match.group(2))
 
 
 def _video_item(container: Element, video_el: Optional[Element]) -> Dict[str, Any]:
@@ -386,12 +414,12 @@ def _video_item(container: Element, video_el: Optional[Element]) -> Dict[str, An
     poster = None
     is_gif = False
     if video_el is not None:
-        url = (video_el.attrs.get("src") or "").strip() or None
+        url = safe_url(video_el.attrs.get("src"))
         if url is None:
             source = video_el.find(tag="source")
             if source is not None:
-                url = (source.attrs.get("src") or "").strip() or None
-        poster = (video_el.attrs.get("poster") or "").strip() or None
+                url = safe_url(source.attrs.get("src"))
+        poster = safe_url(video_el.attrs.get("poster"))
         is_gif = url is not None and all(
             name in video_el.attrs for name in ("autoplay", "muted", "loop"))
     if poster is None:
@@ -438,7 +466,7 @@ def extract_media(node: Element) -> List[Dict[str, Any]]:
                 text = normalize_text(part.raw_text()) if part is not None else ""
                 if text:
                     item[key] = text
-            href = (el.attrs.get("href") or "").strip()
+            href = safe_url(el.attrs.get("href"))
             if href:
                 item["href"] = href
             if item["url"] or item.get("title"):
@@ -470,91 +498,115 @@ def _is_hidden(node: Element, text: str, media: List[Dict[str, Any]], has_photo:
                for el in node.find_all("message_media_not_supported_wrap"))
 
 
+def _parse_post(node: Element, handle: str, post_id: int) -> Post:
+    """One post element. Raises ParseError when this post alone is broken."""
+    time_el = None
+    date_el = node.find("tgme_widget_message_date")
+    if date_el is not None:
+        time_el = date_el.find(tag="time")
+    if time_el is None:
+        time_el = next((el for el in node.iter() if el.tag == "time" and el.attrs.get("datetime")), None)
+    if time_el is None or not time_el.attrs.get("datetime"):
+        raise ParseError("preview_time", f"{handle}/{post_id}")
+    published_at = canonical_utc(time_el.attrs["datetime"])
+
+    text_el = message_text_el(node)
+    text = normalize_text(text_el.raw_text()) if text_el is not None else ""
+    links: List[str] = []
+    if text_el is not None:
+        for a in text_el.find_all(tag="a"):
+            href = safe_url(a.attrs.get("href"))
+            if href and href not in links:
+                links.append(href)
+
+    forward_el = node.find("tgme_widget_message_forwarded_from_name")
+    forward_handle = forward_post_id = forward_title = None
+    if forward_el is not None:
+        forward_handle, forward_post_id = parse_forward_origin(forward_el.attrs.get("href", ""))
+        title = " ".join(forward_el.raw_text().split())
+        forward_title = title or None
+    forwarded = node.find("tgme_widget_message_forwarded_from") is not None or forward_el is not None
+
+    doc_name = doc_size = None
+    doc_el = node.find("tgme_widget_message_document")
+    if doc_el is not None:
+        title_el = doc_el.find("tgme_widget_message_document_title")
+        extra_el = doc_el.find("tgme_widget_message_document_extra")
+        if title_el is not None:
+            doc_name = normalize_text(title_el.raw_text()) or None
+        if extra_el is not None:
+            doc_size = normalize_text(extra_el.raw_text()) or None
+
+    views_el = node.find("tgme_widget_message_views")
+    meta_el = node.find("tgme_widget_message_meta")
+    edited = False
+    if meta_el is not None:
+        own_text = "".join(c for c in meta_el.children if isinstance(c, str))
+        edited = "edited" in own_text.lower() or meta_el.find("tgme_widget_message_edited") is not None
+
+    has_photo = node.find("tgme_widget_message_photo_wrap") is not None
+    has_video = node.find("tgme_widget_message_video_player") is not None \
+        or node.find("tgme_widget_message_video") is not None
+    has_audio = node.find("tgme_widget_message_voice") is not None \
+        or node.find("tgme_widget_message_audio") is not None
+    media = extract_media(node)
+
+    return Post(
+        handle=handle,
+        post_id=post_id,
+        published_at=published_at,
+        text=text,
+        links=links,
+        forwarded=forwarded,
+        forward_handle=forward_handle,
+        forward_post_id=forward_post_id,
+        forward_title=forward_title,
+        has_photo=has_photo,
+        has_video=has_video,
+        has_audio=has_audio,
+        document_name=doc_name,
+        document_size=doc_size,
+        views=normalize_text(views_el.raw_text()) if views_el is not None else None,
+        edited=edited,
+        media=media,
+        hidden=_is_hidden(node, text, media, has_photo, has_video, has_audio, doc_name),
+    )
+
+
 def parse_page(html: str, expected_handle: str) -> Page:
-    """Parse one preview page. Raises ParseError when a post does not belong to the channel."""
+    """Parse one preview page.
+
+    A single broken post (no usable time, a foreign or duplicate
+    ``data-post``) is skipped with a warning on the page instead of
+    sinking the whole channel's run; the next hourly read of the first
+    page sees it again if it is still there. Only when *every* post on
+    the page is broken is the page itself refused (the first error is
+    raised) — that is a layout change or the wrong channel, not one
+    bad post, and an empty "success" would mark the window covered.
+    """
     expected = canonical_handle(expected_handle)
     root = build_tree(html)
     posts: List[Post] = []
+    warnings: List[str] = []
     seen = set()
+    first_error: Optional[ParseError] = None
     for node in root.iter():
         if not node.has_class("tgme_widget_message") or "data-post" not in node.attrs:
             continue
-        handle, post_id = _parse_data_post(node.attrs["data-post"])
-        if handle != expected or post_id in seen:
-            raise ParseError("preview_identity", node.attrs["data-post"])
+        try:
+            handle, post_id = _parse_data_post(node.attrs["data-post"])
+            if handle != expected or post_id in seen:
+                raise ParseError("preview_identity", node.attrs["data-post"])
+            post = _parse_post(node, handle, post_id)
+        except ParseError as exc:
+            if first_error is None:
+                first_error = exc
+            warnings.append(f"post_skipped:{exc}")
+            continue
         seen.add(post_id)
-
-        time_el = None
-        date_el = node.find("tgme_widget_message_date")
-        if date_el is not None:
-            time_el = date_el.find(tag="time")
-        if time_el is None:
-            time_el = next((el for el in node.iter() if el.tag == "time" and el.attrs.get("datetime")), None)
-        if time_el is None or not time_el.attrs.get("datetime"):
-            raise ParseError("preview_time", f"{handle}/{post_id}")
-        published_at = canonical_utc(time_el.attrs["datetime"])
-
-        text_el = message_text_el(node)
-        text = normalize_text(text_el.raw_text()) if text_el is not None else ""
-        links: List[str] = []
-        if text_el is not None:
-            for a in text_el.find_all(tag="a"):
-                href = a.attrs.get("href")
-                if href and href not in links:
-                    links.append(href)
-
-        forward_el = node.find("tgme_widget_message_forwarded_from_name")
-        forward_handle = forward_post_id = forward_title = None
-        if forward_el is not None:
-            forward_handle, forward_post_id = parse_forward_origin(forward_el.attrs.get("href", ""))
-            title = " ".join(forward_el.raw_text().split())
-            forward_title = title or None
-        forwarded = node.find("tgme_widget_message_forwarded_from") is not None or forward_el is not None
-
-        doc_name = doc_size = None
-        doc_el = node.find("tgme_widget_message_document")
-        if doc_el is not None:
-            title_el = doc_el.find("tgme_widget_message_document_title")
-            extra_el = doc_el.find("tgme_widget_message_document_extra")
-            if title_el is not None:
-                doc_name = normalize_text(title_el.raw_text()) or None
-            if extra_el is not None:
-                doc_size = normalize_text(extra_el.raw_text()) or None
-
-        views_el = node.find("tgme_widget_message_views")
-        meta_el = node.find("tgme_widget_message_meta")
-        edited = False
-        if meta_el is not None:
-            own_text = "".join(c for c in meta_el.children if isinstance(c, str))
-            edited = "edited" in own_text.lower() or meta_el.find("tgme_widget_message_edited") is not None
-
-        has_photo = node.find("tgme_widget_message_photo_wrap") is not None
-        has_video = node.find("tgme_widget_message_video_player") is not None \
-            or node.find("tgme_widget_message_video") is not None
-        has_audio = node.find("tgme_widget_message_voice") is not None \
-            or node.find("tgme_widget_message_audio") is not None
-        media = extract_media(node)
-
-        posts.append(Post(
-            handle=handle,
-            post_id=post_id,
-            published_at=published_at,
-            text=text,
-            links=links,
-            forwarded=forwarded,
-            forward_handle=forward_handle,
-            forward_post_id=forward_post_id,
-            forward_title=forward_title,
-            has_photo=has_photo,
-            has_video=has_video,
-            has_audio=has_audio,
-            document_name=doc_name,
-            document_size=doc_size,
-            views=normalize_text(views_el.raw_text()) if views_el is not None else None,
-            edited=edited,
-            media=media,
-            hidden=_is_hidden(node, text, media, has_photo, has_video, has_audio, doc_name),
-        ))
+        posts.append(post)
+    if first_error is not None and not posts:
+        raise first_error
 
     title_el = root.find("tgme_channel_info_header_title")
     channel_title = normalize_text(title_el.raw_text()) if title_el is not None else None
@@ -578,4 +630,5 @@ def parse_page(html: str, expected_handle: str) -> Page:
         header_handle=header_handle,
         has_history=has_history,
         has_more=has_more,
+        warnings=warnings,
     )

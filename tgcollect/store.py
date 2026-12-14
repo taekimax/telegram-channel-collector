@@ -9,7 +9,7 @@ import tempfile
 import time
 from typing import Any, Dict, Iterable, List, Optional
 
-from .parser import Post, canonical_handle, canonical_key, epoch_to_iso, text_hash
+from .parser import Post, canonical_handle, canonical_key, epoch_to_iso, iso_to_epoch, text_hash
 
 SCHEMA_VERSION = 3
 
@@ -191,11 +191,22 @@ class Store:
     # -- messages ---------------------------------------------------------
 
     def upsert_posts(self, posts: Iterable[Post], seen_at: int) -> Dict[str, int]:
+        """Store posts; ``last_seen_at`` moves only when the content changed.
+
+        ``last_seen_at`` is the "first stored or changed at" stamp a
+        ``--since`` read keys on, so re-reading an unchanged post on the
+        next hourly page must not move it — otherwise every ``--since``
+        read re-returns the whole first page of every channel. A views
+        count moving is not a content change and never moves it either
+        (the stored count still follows the newest reading).
+        """
         new = updated = 0
         seen_iso = epoch_to_iso(seen_at)
         for post in posts:
             row = self.db.execute(
-                "SELECT text, links, edited, views, has_photo, has_video, media_json, hidden"
+                "SELECT text, links, edited, views, has_photo, has_video, has_audio,"
+                " document_name, document_size, forwarded, forward_handle,"
+                " forward_post_id, forward_title, media_json, hidden, last_seen_at"
                 " FROM messages WHERE handle=? AND post_id=?",
                 (post.handle, post.post_id),
             ).fetchone()
@@ -218,7 +229,6 @@ class Store:
                 )
                 new += 1
             else:
-                changed = row["text"] != post.text or row["links"] != links or bool(row["edited"]) != post.edited
                 # Media follow the newest reading of the page — that is how a row
                 # stored before schema 3 (media_json NULL) gains its media, and how
                 # an edited post's new photo replaces the old one. The one thing a
@@ -237,15 +247,40 @@ class Store:
                     hidden = int(post.hidden)
                     has_photo = int(post.has_photo)
                     has_video = int(post.has_video)
+                try:
+                    stored_media = json.loads(row["media_json"]) if row["media_json"] else None
+                except ValueError:
+                    stored_media = row["media_json"]     # unreadable counts as different
+                changed = (
+                    row["text"] != post.text or row["links"] != links
+                    or bool(row["edited"]) != post.edited
+                    or stored_media != json.loads(media_json)
+                    or int(row["hidden"]) != int(hidden)
+                    or int(row["has_photo"]) != int(has_photo)
+                    or int(row["has_video"]) != int(has_video)
+                    or int(row["has_audio"]) != int(post.has_audio)
+                    or row["document_name"] != post.document_name
+                    or row["document_size"] != post.document_size
+                    or bool(row["forwarded"]) != post.forwarded
+                    or row["forward_handle"] != post.forward_handle
+                    or row["forward_post_id"] != post.forward_post_id
+                    or row["forward_title"] != post.forward_title)
                 # the keys follow an edited body: a post whose text moved is no
-                # longer a copy of what the old text matched
+                # longer a copy of what the old text matched. last_seen_at
+                # (the --since stamp) moves only on a content change.
                 self.db.execute(
                     """UPDATE messages SET text=?, links=?, edited=?, views=?, last_seen_at=?,
                            canonical_key=?, text_hash=?, media_json=?, hidden=?,
-                           has_photo=?, has_video=?
+                           has_photo=?, has_video=?, has_audio=?, document_name=?,
+                           document_size=?, forwarded=?, forward_handle=?,
+                           forward_post_id=?, forward_title=?
                        WHERE handle=? AND post_id=?""",
-                    (post.text, links, int(post.edited), post.views, seen_iso, key, digest,
-                     media_json, hidden, has_photo, has_video, post.handle, post.post_id),
+                    (post.text, links, int(post.edited), post.views,
+                     seen_iso if changed else row["last_seen_at"], key, digest,
+                     media_json, hidden, has_photo, has_video, int(post.has_audio),
+                     post.document_name, post.document_size, int(post.forwarded),
+                     post.forward_handle, post.forward_post_id, post.forward_title,
+                     post.handle, post.post_id),
                 )
                 updated += int(changed)
         self.db.commit()
@@ -318,8 +353,9 @@ class Store:
               limit: int = 500, updated_since: Optional[str] = None,
               dedup: bool = False) -> List[Dict[str, Any]]:
         """Posts published since `since_epoch` — plus, when `updated_since` (an ISO stamp) is
-        given, posts first stored or edited since then, so a `--since` read also sees
-        corrections to older posts.
+        given, posts first stored or content-changed since then (`last_seen_at`
+        only moves on a change), so a `--since` read also sees corrections
+        to older posts without re-returning unchanged ones.
 
         `dedup` answers one post per original: every forward of the same 글, and every
         copy whose body is the same, collapse to a single row (see dedupe_rows). The
@@ -469,16 +505,15 @@ CHANNEL_FLAGS = ("primary", "provisional", "muted")
 _LEGACY_CAP_SETTINGS = {"max_active": 30, "primary_limit": 25, "provisional_limit": 5}
 
 
-def kept_handles() -> set:
-    """Repo-level kept channels from ``seeds/kept.txt`` (may be absent).
+def _seed_handles(filename: str) -> set:
+    """Handles from a repo ``seeds/<filename>`` list (may be absent).
 
-    Kept channels are pinned on every install and exempt from the general
-    cap, so autonomous ranking behaves the same across agents and VMs
-    without depending on local ``channels.json`` state. One handle per
-    line; ``#`` starts a comment.
+    One handle per line; ``#`` starts a comment. These lists are how an
+    owner decision — keep, block, mute — holds on every agent and VM
+    instead of only in one machine's local ``channels.json``.
     """
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                        "seeds", "kept.txt")
+                        "seeds", filename)
     handles = set()
     try:
         with open(path, encoding="utf-8") as fh:
@@ -489,6 +524,37 @@ def kept_handles() -> set:
     except OSError:
         pass
     return handles
+
+
+def kept_handles() -> set:
+    """Repo-level kept channels from ``seeds/kept.txt``.
+
+    Kept channels are pinned on every install and exempt from the general
+    cap, so autonomous ranking behaves the same across agents and VMs
+    without depending on local ``channels.json`` state.
+    """
+    return _seed_handles("kept.txt")
+
+
+def blocked_handles() -> set:
+    """Repo-level blocked channels from ``seeds/blocked.txt``.
+
+    The mirror of ``kept_handles``: never collected, never a ranking or
+    review candidate, and ``channels add`` refuses them on every
+    install. A local ``unblock`` / ``add --force`` does not override
+    the list; unblocking means removing the line and committing.
+    """
+    return _seed_handles("blocked.txt")
+
+
+def muted_handles() -> set:
+    """Repo-level owner-muted channels from ``seeds/muted.txt``.
+
+    Mute, not block: an entry already in ``channels.json`` stays listed
+    but is forced muted/disabled, and the handle is never rediscovered
+    as a candidate or re-added on another install.
+    """
+    return _seed_handles("muted.txt")
 
 
 class ChannelList:
@@ -525,22 +591,49 @@ class ChannelList:
     def exclusions(self) -> List[Dict[str, Any]]:
         return self.data.setdefault("exclusions", [])
 
+    # -- repo-level block/mute (seeds/blocked.txt, seeds/muted.txt) -------
+
+    def local_blocked_handles(self) -> set:
+        return {b["handle"] for b in self.blocked
+                if isinstance(b, dict) and b.get("handle")}
+
+    def is_repo_blocked(self, handle: str) -> bool:
+        return (canonical_handle(handle) or handle) in blocked_handles()
+
+    def is_repo_muted(self, handle: str) -> bool:
+        return (canonical_handle(handle) or handle) in muted_handles()
+
+    def is_blocked(self, handle: str) -> bool:
+        """Blocked locally or by the repo list (either one bars the channel)."""
+        handle = canonical_handle(handle) or handle
+        return handle in self.local_blocked_handles() or handle in blocked_handles()
+
+    def barred_handles(self) -> set:
+        """Handles that must never be collected or become candidates:
+        local blocks, repo blocks, and repo mutes together."""
+        return self.local_blocked_handles() | blocked_handles() | muted_handles()
+
     def active(self) -> List[Dict[str, Any]]:
-        return [c for c in self.channels if c.get("enabled", True)]
+        # A blocked/muted handle that is also in channels (stale local
+        # state, a seed file added before the block) is never collected,
+        # even if its entry still says enabled.
+        barred = self.barred_handles()
+        return [c for c in self.channels
+                if c.get("enabled", True) and c["handle"] not in barred]
 
     def is_kept(self, entry: Dict[str, Any]) -> bool:
+        # A block/mute wins over kept: a barred channel is not protected
+        # as kept (and is not collected or ranked at all).
+        if entry["handle"] in self.barred_handles():
+            return False
         return bool(entry.get("pinned")) or entry["handle"] in kept_handles()
 
     def general_active(self) -> List[Dict[str, Any]]:
         """Enabled channels that count against the general cap."""
-        kept = kept_handles()
-        return [c for c in self.active()
-                if not c.get("pinned") and c["handle"] not in kept]
+        return [c for c in self.active() if not self.is_kept(c)]
 
     def kept_active(self) -> List[Dict[str, Any]]:
-        kept = kept_handles()
-        return [c for c in self.active()
-                if c.get("pinned") or c["handle"] in kept]
+        return [c for c in self.active() if self.is_kept(c)]
 
     def get(self, handle: str) -> Optional[Dict[str, Any]]:
         handle = canonical_handle(handle) or handle
@@ -549,7 +642,45 @@ class ChannelList:
     def block_entry(self, handle: str) -> Optional[Dict[str, Any]]:
         return next((b for b in self.blocked if b["handle"] == handle), None)
 
+    def _normalize_handle_records(self, key: str, keep_last: bool = False) -> None:
+        """Canonicalise a ``blocked``/``removed`` list in place.
+
+        Hand-edited entries (``"@Foo"``, ``"t.me/foo"``, a bare string)
+        become ``{"handle": "foo", ...}`` and duplicates collapse, so a
+        block recorded in any spelling actually bars the channel. For
+        ``removed`` the last record wins — its ``at`` drives the
+        re-discovery cooldown, and an older duplicate must not shorten
+        it; for ``blocked`` the first record (the original reason) wins.
+        """
+        records: Dict[str, Dict[str, Any]] = {}
+        order: List[str] = []
+        for item in self.data.get(key, []) or []:
+            if isinstance(item, str):
+                item = {"handle": item}
+            if not isinstance(item, dict):
+                raise ValueError(f"invalid {key} entry in {self.path}: {item!r}")
+            handle = canonical_handle(str(item.get("handle", "")))
+            if handle is None:
+                raise ValueError(f"invalid {key} handle in {self.path}: {item.get('handle')!r}")
+            item = {**item, "handle": handle}
+            at = item.get("at")
+            if at:
+                try:
+                    item["at"] = epoch_to_iso(iso_to_epoch(str(at)))
+                except (TypeError, ValueError):
+                    pass                # leave it; readers ignore a bad stamp
+            if handle not in records:
+                order.append(handle)
+                records[handle] = item
+            elif keep_last:
+                records[handle] = item
+        self.data[key] = [records[h] for h in order]
+
     def validate(self) -> None:
+        self._normalize_handle_records("blocked")
+        self._normalize_handle_records("removed", keep_last=True)
+        barred = self.barred_handles()
+        repo_muted = muted_handles()
         seen = set()
         for entry in self.channels:
             handle = canonical_handle(entry.get("handle", ""))
@@ -565,7 +696,14 @@ class ChannelList:
             entry.setdefault("flag", "primary")
             if entry["flag"] not in CHANNEL_FLAGS:
                 raise ValueError(f"invalid channel flag in {self.path}: {handle} {entry['flag']!r}")
-            if entry["flag"] == "muted":
+            if handle in repo_muted:
+                # Owner-muted in the repo: muted on every install, whatever
+                # this machine's file says.
+                entry["flag"] = "muted"
+            if entry["flag"] == "muted" or handle in barred:
+                # Neutralise a blocked/muted entry that is still listed:
+                # it stays visible in the file but is never collected
+                # or ranked (active() also excludes it outright).
                 entry["enabled"] = False
         exclusions = []
         seen_exclusions = set()
@@ -579,6 +717,21 @@ class ChannelList:
                 continue
             seen_exclusions.add(handle)
             item["handle"] = handle
+            # barred_until may be hand-written with an offset
+            # (+09:00); normalise to UTC Z so every reader agrees, and
+            # refuse a stamp nobody can parse instead of silently
+            # letting the channel back in early.
+            try:
+                item["barred_until"] = epoch_to_iso(iso_to_epoch(str(item["barred_until"])))
+            except (KeyError, TypeError, ValueError):
+                raise ValueError(
+                    f"invalid exclusion barred_until in {self.path}: "
+                    f"{handle} {item.get('barred_until')!r}") from None
+            if item.get("dropped_at"):
+                try:
+                    item["dropped_at"] = epoch_to_iso(iso_to_epoch(str(item["dropped_at"])))
+                except (TypeError, ValueError):
+                    pass
             exclusions.append(item)
         self.data["exclusions"] = exclusions
         for key in ("max_active", "retention_days"):

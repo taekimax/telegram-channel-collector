@@ -16,10 +16,11 @@ from .collector import (FAILURE_ALERT_AFTER, WORKERS, LockBusy, PageError, RunLo
                         hangul_ratio, run_collection)
 from .fetch import HttpFetcher
 from .parser import canonical_handle, epoch_to_iso
-from .ranking import (active_exclusions, append_decision_log, apply_ranking,
-                      rank_channels, render_ranking)
+from .ranking import (RankingDeadline, active_exclusions, append_decision_log,
+                      apply_ranking, rank_channels, render_ranking)
 from .review import render_markdown, review
-from .store import CHANNEL_FLAGS, ChannelList, Store, kept_handles
+from .store import (CHANNEL_FLAGS, ChannelList, Store, blocked_handles,
+                    kept_handles, muted_handles)
 
 KST = timezone(timedelta(hours=9))
 STALE_AFTER_SECONDS = 3 * 3600
@@ -88,14 +89,30 @@ def out(obj: Any) -> None:
 # ---------------------------------------------------------------------------
 
 def cmd_run(app: App, args) -> int:
-    channels = app.channels()
-    if not channels.active():
-        print(f"수집할 채널이 없습니다. `channels add <handle>`로 추가하세요. (목록 파일: {app.channels_path})")
-        return 1
     try:
         with RunLock(app.lock_path):
+            # Loaded under the lock: a channels edit cannot land between
+            # reading the list and collecting from it.
+            channels = app.channels()
+            only = None
+            if args.channel:
+                # A typo here must fail loudly: silently matching no
+                # channel would report success collecting nothing.
+                only = []
+                active_handles = {c["handle"] for c in channels.active()}
+                for raw in args.channel:
+                    handle = canonical_handle(raw)
+                    if handle is None or handle not in active_handles:
+                        print(f"--channel {raw}: 수집 중인 채널이 아닙니다. "
+                              "`channels list`로 이름을 확인하세요.")
+                        return 1
+                    if handle not in only:
+                        only.append(handle)
+            if not channels.active():
+                print(f"수집할 채널이 없습니다. `channels add <handle>`로 추가하세요. "
+                      f"(목록 파일: {app.channels_path})")
+                return 1
             store = app.store()
-            only = [canonical_handle(h) for h in args.channel] if args.channel else None
             summary = run_collection(store, channels, app.get_fetcher(), now=app.now(),
                                      deadline_seconds=args.deadline_minutes * 60, prune=not args.no_prune,
                                      clock=app.clock, only=only, workers=args.workers)
@@ -117,11 +134,16 @@ def cmd_run(app: App, args) -> int:
 
 
 def cmd_prune(app: App, args) -> int:
-    channels = app.channels()
-    store = app.store()
-    removed = store.prune(channels.settings["retention_days"], app.now())
-    store.vacuum()
-    store.close()
+    try:
+        with RunLock(app.lock_path):
+            channels = app.channels()
+            store = app.store()
+            removed = store.prune(channels.settings["retention_days"], app.now())
+            store.vacuum()
+            store.close()
+    except LockBusy:
+        print("수집이 실행 중이라 prune을 건너뜁니다. 잠시 후 다시 실행하세요.")
+        return 1
     print(f"보관 기간({channels.settings['retention_days']}일)이 지난 글 {removed}건을 지웠습니다.")
     return 0
 
@@ -151,6 +173,24 @@ def probe(app: App, handle: str) -> Dict[str, Any]:
 
 
 def cmd_channels(app: App, args) -> int:
+    """Channel list edits take the run lock, like collection and ranking.
+
+    Without it an edit could land between a run reading channels.json
+    and ranking applying its plan, and one of the two writes would
+    silently lose the other. ``list`` is read-only and needs no lock.
+    """
+    if args.action == "list":
+        return _cmd_channels(app, args)
+    try:
+        with RunLock(app.lock_path):
+            return _cmd_channels(app, args)
+    except LockBusy:
+        print("수집/랭킹이 실행 중이라 채널 목록을 바꾸지 않았습니다. "
+              "잠시 후 다시 실행하세요.")
+        return 1
+
+
+def _cmd_channels(app: App, args) -> int:
     channels = app.channels()
     action = args.action
     if action == "list":
@@ -166,6 +206,8 @@ def cmd_channels(app: App, args) -> int:
         store.close()
         if args.json:
             out({"settings": channels.settings, "channels": rows, "blocked": channels.blocked,
+                 "repo_blocked": sorted(blocked_handles()),
+                 "repo_muted": sorted(muted_handles()),
                  "exclusions": channels.exclusions})
             return 0
         print(f"수집 중 일반 {len(channels.general_active())}개"
@@ -177,12 +219,22 @@ def cmd_channels(app: App, args) -> int:
                 flags.append("중지")
             if r["pinned"]:
                 flags.append("고정")
+            elif r["handle"] in kept_handles():
+                flags.append("유지(저장소)")
+            if channels.is_blocked(r["handle"]):
+                flags.append("차단")
+            elif channels.is_repo_muted(r["handle"]):
+                flags.append("muted(저장소)")
             if r["failures"]:
                 flags.append(f"실패 {r['failures']}회")
             print(f"- {r['handle']} ({r['title'] or '-'}) 저장 {r['stored']}건"
                   + (f" [{', '.join(flags)}]" if flags else "") + (f" 메모: {r['note']}" if r.get("note") else ""))
         if channels.blocked:
             print("차단: " + ", ".join(b["handle"] for b in channels.blocked))
+        if blocked_handles():
+            print("차단(저장소 seeds/blocked.txt): " + ", ".join(sorted(blocked_handles())))
+        if muted_handles():
+            print("muted(저장소 seeds/muted.txt): " + ", ".join(sorted(muted_handles())))
         barred = active_exclusions(channels, app.now())
         if barred:
             print("재진입 금지: " + ", ".join(
@@ -215,6 +267,16 @@ def cmd_channels(app: App, args) -> int:
 
     if action == "add":
         for h in handles:
+            if channels.is_repo_blocked(h):
+                print(f"- {h}: 저장소 차단 목록(seeds/blocked.txt)에 있습니다. "
+                      "--force로도 추가할 수 없습니다. 차단을 풀려면 그 파일에서 줄을 지우고 커밋하세요.")
+                code = 1
+                continue
+            if channels.is_repo_muted(h):
+                print(f"- {h}: 저장소 muted 목록(seeds/muted.txt)에 있습니다. "
+                      "--force로도 추가할 수 없습니다. 되살리려면 그 파일에서 줄을 지우고 커밋하세요.")
+                code = 1
+                continue
             if channels.get(h):
                 print(f"- {h}: 이미 목록에 있습니다.")
                 continue
@@ -257,10 +319,22 @@ def cmd_channels(app: App, args) -> int:
                     print(f"- {replace}: 목록에 없어 바꿀 수 없습니다.")
                     code = 1
                     continue
+                if channels.is_kept(old) and not args.force:
+                    print(f"- {replace}: 유지 채널이라 --replace로 뺄 수 없습니다. "
+                          "정말 빼려면 --force를 붙이세요.")
+                    code = 1
+                    continue
                 channels.channels.remove(old)
                 channels.data.setdefault("removed", []).append({"handle": replace, "at": now_iso,
                                                                 "reason": f"replaced by {h}"})
                 print(f"- {replace}: 뺐습니다.")
+            if channels.block_entry(h):
+                # --force on a locally blocked channel is the owner
+                # unblocking it: remove the block so the channel is
+                # not left blocked-and-listed (never collected/ranked).
+                channels.data["blocked"] = [b for b in channels.blocked
+                                            if b["handle"] != h]
+                print(f"- {h}: 차단을 풀었습니다 (--force).")
             channels.channels.append({"handle": h, "enabled": True, "pinned": bool(args.pin),
                                       "flag": args.flag, "title": title,
                                       "note": args.note or notes.get(h) or None, "added_at": now_iso})
@@ -275,8 +349,9 @@ def cmd_channels(app: App, args) -> int:
         entry = channels.get(h)
         if action in ("remove", "block"):
             if entry is not None:
-                if entry.get("pinned") and not args.force:
-                    print(f"- {h}: 고정 채널입니다. 빼려면 --force를 붙이세요.")
+                if channels.is_kept(entry) and not args.force:
+                    where = "고정" if entry.get("pinned") else "저장소 유지(seeds/kept.txt)"
+                    print(f"- {h}: {where} 채널입니다. 빼려면 --force를 붙이세요.")
                     code = 1
                     continue
                 channels.channels.remove(entry)
@@ -294,9 +369,22 @@ def cmd_channels(app: App, args) -> int:
         elif action == "unblock":
             before = len(channels.blocked)
             channels.data["blocked"] = [b for b in channels.blocked if b["handle"] != h]
-            print(f"- {h}: " + ("차단을 풀었습니다." if len(channels.blocked) < before else "차단 목록에 없습니다."))
+            if channels.is_repo_blocked(h):
+                print(f"- {h}: 저장소 차단 목록(seeds/blocked.txt)에 있어 로컬에서는 풀 수 없습니다. "
+                      "그 파일에서 줄을 지우고 커밋하세요.")
+                code = 1
+            elif channels.is_repo_muted(h):
+                print(f"- {h}: 저장소 muted 목록(seeds/muted.txt)에 있어 로컬에서는 풀 수 없습니다. "
+                      "그 파일에서 줄을 지우고 커밋하세요.")
+                code = 1
+            else:
+                print(f"- {h}: " + ("차단을 풀었습니다." if len(channels.blocked) < before else "차단 목록에 없습니다."))
         elif entry is None:
             print(f"- {h}: 목록에 없습니다.")
+            code = 1
+        elif action in ("enable", "pin") and h in channels.barred_handles():
+            print(f"- {h}: 차단/muted 채널이라 {'다시 켤' if action == 'enable' else '고정할'} 수 없습니다. "
+                  "먼저 차단을 푸세요 (저장소 목록이면 seeds 파일을 고쳐야 합니다).")
             code = 1
         elif action in ("enable", "disable"):
             if (action == "enable" and not entry["enabled"]
@@ -314,7 +402,11 @@ def cmd_channels(app: App, args) -> int:
                   + (f" [{entry.get('flag', 'primary')}]" if action == "enable" else "") + ".")
         elif action in ("pin", "unpin"):
             entry["pinned"] = action == "pin"
-            print(f"- {h}: {'고정했습니다' if entry['pinned'] else '고정을 풀었습니다'}.")
+            if action == "unpin" and h in kept_handles():
+                print(f"- {h}: 로컬 고정은 풀었지만 저장소 유지 목록(seeds/kept.txt)에 있어 "
+                      "여전히 유지 채널입니다.")
+            else:
+                print(f"- {h}: {'고정했습니다' if entry['pinned'] else '고정을 풀었습니다'}.")
         elif action == "note":
             entry["note"] = args.note
             print(f"- {h}: 메모를 바꿨습니다.")
@@ -395,7 +487,16 @@ def cmd_recent(app: App, args) -> int:
         # an explicit cut-off wins over the rolling window: the caller knows what it saw
         since = parse_since(args.since)
         updated_since = epoch_to_iso(since)
-    handles = [canonical_handle(h) for h in args.channel] if args.channel else None
+    handles = None
+    if args.channel:
+        handles = []
+        for raw in args.channel:
+            handle = canonical_handle(raw)
+            if handle is None:
+                print(f"--channel {raw}: 채널 주소를 이해하지 못했습니다.")
+                store.close()
+                return 1
+            handles.append(handle)
     rows = store.query(since, handles, args.grep, args.limit, updated_since=updated_since,
                        dedup=args.dedup)
     titles = {h: s.get("title") for h, s in store.all_states().items()}
@@ -531,7 +632,8 @@ def cmd_rank(app: App, args) -> int:
             now = app.now()
             report = rank_channels(
                 store, channels, now,
-                candidate_validator=_candidate_validator(app, channels))
+                candidate_validator=_candidate_validator(app, channels),
+                deadline=now + args.deadline_minutes * 60, clock=app.clock)
         finally:
             store.close()
         changes = []
@@ -541,17 +643,24 @@ def cmd_rank(app: App, args) -> int:
             log_path = append_decision_log(app.ranking_log_path, report, now, mode="auto")
         return report, changes, log_path
 
-    if auto:
-        try:
-            # Same lock as hourly collection: channel state never changes
-            # underneath a collection run.
-            with RunLock(app.lock_path):
-                report, changes, log_path = build_and_maybe_apply()
-        except LockBusy:
-            print("수집이 실행 중이라 자율 랭킹 업데이트를 건너뜁니다.")
-            return 0
-    else:
-        report, changes, log_path = build_and_maybe_apply()
+    try:
+        if auto:
+            try:
+                # Same lock as hourly collection: channel state never changes
+                # underneath a collection run.
+                with RunLock(app.lock_path):
+                    report, changes, log_path = build_and_maybe_apply()
+            except LockBusy:
+                print("수집이 실행 중이라 자율 랭킹 업데이트를 건너뜁니다.")
+                return 0
+        else:
+            report, changes, log_path = build_and_maybe_apply()
+    except RankingDeadline:
+        # Nothing was applied: a half-selected plan would drop every
+        # channel the greedy loop had not reached yet.
+        print("후보 검증이 시간 제한을 넘겨 랭킹을 적용하지 않았습니다. "
+              "다음 실행에서 다시 시도합니다.")
+        return 2
 
     if args.json:
         out({**report, "applied": auto, "changes": changes, "log_path": log_path})
@@ -653,6 +762,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--auto", action="store_true",
                    help="확인 없이 제외·후보 추가·플래그 변경을 적용하고 결정 로그 기록")
     s.add_argument("--apply", action="store_true", help="--auto의 이전 이름")
+    s.add_argument("--deadline-minutes", type=int, default=20,
+                   help="후보 검증 시간 제한 (넘기면 아무것도 적용하지 않음, 기본 20)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_rank)
 

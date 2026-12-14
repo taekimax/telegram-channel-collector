@@ -22,7 +22,10 @@ is never a fixed total.  Every decision is based on the last 14 *completed* KST 
   ``KEPT_INACTIVITY_EXEMPT`` are exempt by owner decision.
 * Manually muted channels are sticky: they are never scored, selected, or
   rediscovered.  Manually disabled channels are likewise left untouched.
-  Blocked channels are never candidates.
+  Blocked channels — local blocks plus the repo lists in
+  ``seeds/blocked.txt`` / ``seeds/muted.txt`` — are never contenders or
+  candidates, even when a stale local entry still lists them; a block
+  wins over kept.
 * The remaining existing channels and forwarded-source candidates compete
   greedily by marginal unique-content contribution.  A post contributes
   fingerprints for its normalized text, its sorted link bundle, and its
@@ -46,6 +49,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -89,6 +93,15 @@ RANKING_DAYS = OBSERVATION_DAYS
 
 _TEXT_NOISE_RE = re.compile(r"[^0-9A-Za-z가-힣]+")
 CandidateValidator = Callable[[Dict[str, Any]], Dict[str, Any]]
+
+
+class RankingDeadline(Exception):
+    """Candidate validation ran out of time; no plan is produced.
+
+    Applying a half-selected plan would drop every existing channel the
+    greedy loop had not reached yet as a cap eviction, so the caller
+    must abort the whole ranking (and apply nothing) instead.
+    """
 
 
 def observation_window(now: int, days: int = OBSERVATION_DAYS) -> Dict[str, Any]:
@@ -240,7 +253,9 @@ def rule_failures(metrics: Dict[str, Any]) -> List[Dict[str, str]]:
 def _candidate_items(rows: List[Any], channels: ChannelList, now: int,
                      source_handles: Set[str]) -> List[Dict[str, Any]]:
     managed = {c["handle"] for c in channels.channels}
-    blocked = {b["handle"] for b in channels.blocked}
+    # Local blocks plus the repo block/mute lists: an owner-blocked
+    # channel must not re-enter as a candidate on any install.
+    blocked = channels.barred_handles()
     excluded = active_exclusions(channels, now)
     removed_recent = set()
     for item in channels.data.get("removed", []):
@@ -320,8 +335,10 @@ def forwarded_candidates(store: Store, channels: ChannelList, now: int,
         "forward_handle, forward_post_id, forward_title, canonical_key, text_hash "
         "FROM messages WHERE published_epoch >= ? AND published_epoch < ?",
         (win["start"], win["end"])).fetchall()
+    barred = channels.barred_handles()
     sources = {c["handle"] for c in channels.channels
-               if c.get("flag", "primary") != "muted" and c.get("enabled", True)}
+               if c.get("flag", "primary") != "muted" and c.get("enabled", True)
+               and c["handle"] not in barred}
     out = []
     for candidate in _candidate_items(rows, channels, now, sources):
         out.append({k: v for k, v in candidate.items() if k != "fingerprints"})
@@ -345,7 +362,9 @@ def _selection_key(item: Dict[str, Any], marginal: int) -> Tuple[Any, ...]:
 def rank_channels(store: Store, channels: ChannelList, now: int,
                   days: int = OBSERVATION_DAYS,
                   candidate_validator: Optional[CandidateValidator] = None,
-                  kept: Optional[Set[str]] = None) -> Dict[str, Any]:
+                  kept: Optional[Set[str]] = None,
+                  deadline: Optional[float] = None,
+                  clock: Callable[[], float] = time.time) -> Dict[str, Any]:
     """Build the exact autonomous-update plan.  Changes no stored state.
 
     ``candidate_validator`` is called only when greedy selection reaches a
@@ -373,10 +392,18 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
         by_channel[_row_value(row, "handle")].append(row)
 
     entries = {c["handle"]: c for c in channels.channels}
-    muted_handles = [h for h, c in entries.items() if c.get("flag", "primary") == "muted"]
+    barred = channels.barred_handles()
+    blocked_entry_handles = [h for h in entries if channels.is_blocked(h)]
+    muted_handles = [h for h, c in entries.items()
+                     if c.get("flag", "primary") == "muted" or channels.is_repo_muted(h)]
     disabled_handles = [h for h, c in entries.items()
-                        if h not in muted_handles and not c.get("enabled", True)]
-    contenders = [h for h in entries if h not in muted_handles and h not in disabled_handles]
+                        if h not in muted_handles and h not in barred
+                        and not c.get("enabled", True)]
+    # A blocked/muted entry still in the list is never a contender: it
+    # is not scored, selected, dropped, or re-enabled by ranking.
+    contenders = [h for h in entries
+                  if h not in muted_handles and h not in disabled_handles
+                  and h not in barred]
 
     existing_items: Dict[str, Dict[str, Any]] = {}
     for handle in contenders:
@@ -394,6 +421,8 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
             if int(_row_value(row, "published_epoch")) >= inactivity_start)
         metrics["kept_inactivity_exempt"] = handle in KEPT_INACTIVITY_EXEMPT
         metrics["kept_inactivity_min_posts"] = KEPT_INACTIVITY_MIN_POSTS
+        metrics["last_success_at"] = states.get(handle, {}).get("last_success_at")
+        metrics["last_error"] = states.get(handle, {}).get("last_error")
         failures = rule_failures(metrics)
         existing_items[handle] = {
             "kind": "existing",
@@ -425,10 +454,22 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
     def kept_inactive(item: Dict[str, Any]) -> bool:
         # The sole kept-removal path: below 50 messages in 7 completed days,
         # only with archive coverage over the whole window (a channel just
-        # added has no archive yet and must not read as inactive).
+        # added has no archive yet and must not read as inactive) and a
+        # collection that actually observed the window. A channel the
+        # Korean-only gate keeps skipping (or that keeps failing) stores
+        # nothing new, so its stored count falls below 50 while it may
+        # be posting away — defer the judgement until a successful
+        # collection after the window closed proves the archive is
+        # current. last_success_at only moves on a real collection.
         if not item["pinned"] or item["handle"] in KEPT_INACTIVITY_EXEMPT:
             return False
-        covered = states.get(item["handle"], {}).get("covered_since")
+        state = states.get(item["handle"], {})
+        if str(state.get("last_error") or "").startswith("not_korean"):
+            return False
+        last_success = _parse_epoch(state.get("last_success_at"))
+        if last_success is None or last_success < win["end"]:
+            return False
+        covered = state.get("covered_since")
         inactivity_start = win["end"] - KEPT_INACTIVITY_DAYS * 86400
         if covered is None or int(covered) > inactivity_start:
             return False
@@ -460,6 +501,9 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
         _key, item, marginal = scored[0]
         pool.remove(item)
         if item["kind"] == "candidate":
+            if deadline is not None and clock() >= deadline:
+                raise RankingDeadline(
+                    f"candidate validation deadline exceeded at {item['handle']}")
             attempted_candidates.append(item["handle"])
             validation = candidate_validator(item) if candidate_validator else {"ok": True}
             item["validation"] = validation
@@ -641,6 +685,12 @@ def rank_channels(store: Store, channels: ChannelList, now: int,
             "title": entries[h].get("title"),
             "pinned": bool(entries[h].get("pinned")),
         } for h in sorted(muted_handles)],
+        "blocked": [{
+            "handle": h,
+            "title": entries[h].get("title"),
+            "pinned": bool(entries[h].get("pinned")),
+            "repo": channels.is_repo_blocked(h),
+        } for h in sorted(blocked_entry_handles)],
         "active_exclusions": [
             {k: v for k, v in item.items() if k != "barred_until_epoch"}
             for item in sorted(active_exclusions(channels, now).values(),
@@ -663,9 +713,11 @@ def apply_ranking(channels: ChannelList, report: Dict[str, Any],
 
     # Existing selected channels: update flag/enabled in place.  Manual muted
     # entries are untouched because they are in neither selected nor drops.
+    # A barred entry is never re-enabled, even by a stale/hand-made plan.
+    barred = channels.barred_handles()
     for entry in channels.channels:
         item = selected_existing.get(entry["handle"])
-        if item:
+        if item and entry["handle"] not in barred:
             entry["flag"] = item["flag_proposed"]
             entry["enabled"] = True
             if item.get("title"):
@@ -682,7 +734,7 @@ def apply_ranking(channels: ChannelList, report: Dict[str, Any],
         exclusions[drop["handle"]] = drop["exclusion"]
 
     for item in selected_candidates:
-        if channels.get(item["handle"]):
+        if channels.get(item["handle"]) or item["handle"] in barred:
             continue
         channels.channels.append({
             "handle": item["handle"],
@@ -789,6 +841,9 @@ def render_ranking(report: Dict[str, Any], applied: bool = False) -> str:
     if report["muted"]:
         lines += ["", "## 수동 muted (건드리지 않음)",
                   "- " + ", ".join(m["handle"] for m in report["muted"])]
+    if report.get("blocked"):
+        lines += ["", "## 차단 (수집·랭킹 제외)",
+                  "- " + ", ".join(m["handle"] for m in report["blocked"])]
     if report["active_exclusions"]:
         lines += ["", "## 재진입 금지 중"]
         for item in report["active_exclusions"]:

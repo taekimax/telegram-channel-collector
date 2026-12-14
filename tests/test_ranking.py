@@ -50,7 +50,8 @@ class RankingTest(unittest.TestCase):
             self.store.save_state({
                 "handle": handle, "title": handle, "newest_post_id": 1,
                 "covered_since": self.win["start"] - DAY,
-                "consecutive_failures": 0, "last_success_at": None,
+                "consecutive_failures": 0,
+                "last_success_at": epoch_to_iso(BASE),
                 "last_attempt_at": None, "last_error": None,
             })
 
@@ -212,7 +213,7 @@ class RankingTest(unittest.TestCase):
         # Owner 2026-12-13 (unified): every conditional kept channel uses
         # the same 50-in-7-days threshold, news-feeding or not.
         cases = {"kimchiterminal": 75, "tnbfolio": 49, "bioha1228": 75,
-                 "butler_works": 49}
+                 "other_kept": 49}
         for handle in cases:
             self.add_channel(handle, pinned=True)
         self.add_channel("good")
@@ -229,12 +230,12 @@ class RankingTest(unittest.TestCase):
         self.assertIn("kimchiterminal", selected)   # 75 >= 50 (news-feeding)
         self.assertNotIn("tnbfolio", selected)      # 49 < 50, not exempt
         self.assertIn("bioha1228", selected)        # 75 >= 50 (other kept)
-        self.assertNotIn("butler_works", selected)  # 49 < 50 (other kept)
+        self.assertNotIn("other_kept", selected)  # 49 < 50 (other kept)
         drops = {d["handle"]: d for d in report["drops"]}
         self.assertEqual(drops["tnbfolio"]["drop_kind"], "kept_inactive")
         self.assertIn("< 50건", drops["tnbfolio"]["reasons"][0]["detail"])
-        self.assertEqual(drops["butler_works"]["drop_kind"], "kept_inactive")
-        self.assertIn("< 50건", drops["butler_works"]["reasons"][0]["detail"])
+        self.assertEqual(drops["other_kept"]["drop_kind"], "kept_inactive")
+        self.assertIn("< 50건", drops["other_kept"]["reasons"][0]["detail"])
         rows = {r["handle"]: r for r in report["existing"]}
         self.assertFalse(rows["tnbfolio"]["metrics"]["kept_inactivity_exempt"])
         self.assertEqual(rows["tnbfolio"]["metrics"]["kept_inactivity_min_posts"], 50)
@@ -370,7 +371,8 @@ class AutonomousCliTest(unittest.TestCase):
                 store.save_state({
                     "handle": handle, "title": handle, "newest_post_id": 1,
                     "covered_since": win["start"] - DAY,
-                    "consecutive_failures": 0, "last_success_at": None,
+                    "consecutive_failures": 0,
+                    "last_success_at": epoch_to_iso(BASE),
                     "last_attempt_at": None, "last_error": None,
                 })
             store.close()

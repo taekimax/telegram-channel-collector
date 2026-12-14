@@ -85,11 +85,29 @@ class ParserTest(unittest.TestCase):
             parse_page(self.html, "other_channel")
         self.assertEqual(ctx.exception.code, "preview_identity")
 
-    def test_missing_time_rejected(self):
+    def test_one_broken_post_is_skipped_not_the_whole_page(self):
+        # One post with no usable time must not sink the channel: the
+        # other posts parse and the skip is reported as a warning.
         broken = self.html.replace('datetime="2026-12-10T09:01:02+00:00"', "")
+        page = parse_page(broken, "sample_channel")
+        self.assertEqual([p.post_id for p in page.posts], [102, 103])
+        self.assertEqual(len(page.warnings), 1)
+        self.assertIn("preview_time", page.warnings[0])
+
+    def test_every_post_broken_still_rejected(self):
+        # All posts broken = layout change / wrong channel, not one bad
+        # post: refuse the page instead of an empty "success".
+        import re
+        broken = re.sub(r'datetime="[^"]*"', "", self.html)
         with self.assertRaises(ParseError) as ctx:
             parse_page(broken, "sample_channel")
         self.assertEqual(ctx.exception.code, "preview_time")
+
+    def test_only_http_links_are_stored(self):
+        html = self.html.replace(
+            "https://example.com/report?id=1", "javascript:alert(1)")
+        page = parse_page(html, "sample_channel")
+        self.assertEqual(page.posts[0].links, [])
 
     def test_handles(self):
         for raw in ("@Sample_Channel", "https://t.me/sample_channel", "t.me/s/sample_channel", "sample_channel"):

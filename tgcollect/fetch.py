@@ -122,11 +122,13 @@ def parse_proxy_url(raw: str) -> Tuple[str, int, Optional[str]]:
     parts = urllib.parse.urlsplit(text)
     host = parts.hostname
     if not host:
-        raise FetchError("proxy_invalid", raw)
+        # Never put the raw proxy URL in the error: it may carry
+        # user:password credentials, and errors end up in logs/reports.
+        raise FetchError("proxy_invalid", "proxy URL has no host")
     try:
         port = parts.port
     except ValueError:
-        raise FetchError("proxy_invalid", raw) from None
+        raise FetchError("proxy_invalid", "proxy URL has an invalid port") from None
     auth = None
     if parts.username is not None:
         user = urllib.parse.unquote(parts.username)
@@ -181,11 +183,19 @@ class HttpFetcher:
     """
 
     def __init__(self, timeout: float = 20.0, interval: float = 0.25, retries: int = 1,
-                 sleep: Callable[[float], None] = time.sleep, ssl_context: Optional[ssl.SSLContext] = None):
+                 sleep: Callable[[float], None] = time.sleep, ssl_context: Optional[ssl.SSLContext] = None,
+                 max_total_seconds: float = 90.0,
+                 clock: Callable[[], float] = time.monotonic):
         self.timeout = timeout
         self.interval = interval
         self.retries = retries
         self.sleep = sleep
+        # One page, start to finish — pacing wait, attempts, retry sleep
+        # and a trickling body included — never takes longer than this,
+        # so a channel walk's deadline is only ever overshot by a
+        # bounded amount. ``timeout`` alone bounds one socket operation.
+        self.max_total_seconds = max_total_seconds
+        self.clock = clock
         self._context = ssl_context or _ssl_context()
         self._last = 0.0
         self._pace = threading.Lock()
@@ -204,17 +214,23 @@ class HttpFetcher:
             raise FetchError("fetcher_closed", url)
         if not ALLOWED_URL.match(url):
             raise FetchError("url_not_allowed", url)
+        deadline = self.clock() + self.max_total_seconds
         attempt = 0
         while True:
-            self._pace_wait()
+            if self.clock() >= deadline:
+                raise FetchError("fetch_deadline", url)
+            self._pace_wait(deadline)
             try:
-                return self._get_once(url)
+                return self._get_once(url, deadline)
             except FetchError as exc:
                 if not exc.retryable or attempt >= self.retries:
                     raise
                 attempt += 1
                 if not exc.immediate:
-                    self.sleep(min(max(exc.retry_after or 0.0, 5.0), 60.0))
+                    wait = min(max(exc.retry_after or 0.0, 5.0), 60.0)
+                    if self.clock() + wait >= deadline:
+                        raise FetchError("fetch_deadline", url) from None
+                    self.sleep(wait)
 
     def close(self) -> None:
         """Close every connection this fetcher opened, on every thread."""
@@ -235,23 +251,28 @@ class HttpFetcher:
 
     # -- pacing ------------------------------------------------------------
 
-    def _pace_wait(self) -> None:
+    def _pace_wait(self, deadline: Optional[float] = None) -> None:
         with self._pace:
-            wait = self.interval - (time.monotonic() - self._last)
+            wait = self.interval - (self.clock() - self._last)
+            if deadline is not None:
+                wait = min(wait, max(0.0, deadline - self.clock()))
             if wait > 0:
                 self.sleep(wait)
-            self._last = time.monotonic()
+            self._last = self.clock()
 
     # -- one attempt -------------------------------------------------------
 
-    def _get_once(self, url: str) -> Response:
+    def _get_once(self, url: str, deadline: Optional[float] = None) -> Response:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname or ""
         port = parts.port or DEFAULT_HTTPS_PORT
         path = parts.path or "/"
         if parts.query:
             path = f"{path}?{parts.query}"
-        conn = self._connection(host, port)
+        timeout = self.timeout
+        if deadline is not None:
+            timeout = min(timeout, max(0.1, deadline - self.clock()))
+        conn = self._connection(host, port, timeout)
         # A socket already open from an earlier page is expected to work; when it
         # does not, the other end dropped it while it sat idle, so a fresh one can
         # be tried at once.
@@ -262,7 +283,10 @@ class HttpFetcher:
             response = conn.getresponse()
             status = response.status
             content_type = response.headers.get("Content-Type", "") or ""
-            body = self._read_body(response)
+            body = self._read_body(response, deadline)
+        except FetchError:
+            self._drop(conn)          # fetch_deadline mid-body: socket is mid-page
+            raise
         except http.client.IncompleteRead as exc:
             # A page that stops short of its Content-Length is worth one more try at
             # once: what cut it off says nothing about the server's willingness to answer.
@@ -295,7 +319,8 @@ class HttpFetcher:
         return Response(url=url, final_url=url, status=status, content_type=content_type,
                         body=body.decode("utf-8", errors="replace"))
 
-    def _read_body(self, response: http.client.HTTPResponse) -> bytes:
+    def _read_body(self, response: http.client.HTTPResponse,
+                   deadline: Optional[float] = None) -> bytes:
         """Read the body up to MAX_HTML_BYTES + 1, and refuse a body that stops early.
 
         `response.read(n)` returns b"" when the socket ends before the promised
@@ -306,6 +331,10 @@ class HttpFetcher:
         chunks = []
         total = 0
         while total < limit:
+            if deadline is not None and self.clock() >= deadline:
+                # A body trickling in under the per-read timeout still
+                # has to finish inside the page's total budget.
+                raise FetchError("fetch_deadline", "body still arriving")
             chunk = response.read(min(READ_CHUNK, limit - total))
             if not chunk:
                 break
@@ -318,27 +347,34 @@ class HttpFetcher:
 
     # -- connections -------------------------------------------------------
 
-    def _connection(self, host: str, port: int) -> http.client.HTTPSConnection:
+    def _connection(self, host: str, port: int,
+                    timeout: Optional[float] = None) -> http.client.HTTPSConnection:
         """This thread's connection to `host`, opened if it has none that fits."""
         proxy = proxy_for(host)
         key = (host, port, proxy)
         local = self._local
         conn = getattr(local, "conn", None)
         if conn is not None and getattr(local, "key", None) == key:
+            if timeout is not None:
+                conn.timeout = timeout
+                if conn.sock is not None:
+                    conn.sock.settimeout(timeout)
             return conn
         if conn is not None:
             self._drop(conn)
-        conn = self._open_connection(host, port, proxy)
+        conn = self._open_connection(host, port, proxy, timeout)
         self._register(conn, host)
         local.conn, local.key = conn, key
         return conn
 
     def _open_connection(self, host: str, port: int,
-                         proxy: Optional[Tuple[str, int, Optional[str]]]) -> http.client.HTTPSConnection:
+                         proxy: Optional[Tuple[str, int, Optional[str]]],
+                         timeout: Optional[float] = None) -> http.client.HTTPSConnection:
+        timeout = self.timeout if timeout is None else timeout
         if proxy is None:
-            return http.client.HTTPSConnection(host, port, timeout=self.timeout, context=self._context)
+            return http.client.HTTPSConnection(host, port, timeout=timeout, context=self._context)
         proxy_host, proxy_port, authorization = proxy
-        conn = http.client.HTTPSConnection(proxy_host, proxy_port, timeout=self.timeout,
+        conn = http.client.HTTPSConnection(proxy_host, proxy_port, timeout=timeout,
                                            context=self._context)
         headers = {"Proxy-Authorization": authorization} if authorization else None
         conn.set_tunnel(host, port, headers=headers)

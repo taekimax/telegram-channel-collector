@@ -1,0 +1,11 @@
+# Blocked channels: never collected, never ranking/review candidates, and
+# `channels add` refuses them on every install — the mirror of
+# seeds/kept.txt, so an owner block holds on every agent and VM instead
+# of only in one machine's local channels.json. One handle per line,
+# # starts a comment. A local `channels unblock` (or `add --force`)
+# does not override this list; to unblock, remove the line here and
+# commit. An entry that is already in a local channels.json is
+# neutralised (disabled, excluded from collection and ranking) rather
+# than collected.
+butler_works         # 버틀러 - 증권사 리포트 요약 — 소유자 지시 차단 (2026-12-15)
+hibulls              # 하이불스 — 소유자 지시 차단 (2026-12-15)

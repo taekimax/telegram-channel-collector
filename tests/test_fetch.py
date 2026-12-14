@@ -258,6 +258,27 @@ class ProxyTest(FetchTestBase):
         with self.assertRaises(FetchError):
             parse_proxy_url("https://:8080")
 
+    def test_one_page_has_a_total_time_cap(self):
+        # Pacing + attempts + retry sleep together never exceed
+        # max_total_seconds: a 60 s Retry-After inside a 10 s budget
+        # fails as fetch_deadline instead of sleeping through it.
+        now = [1000.0]
+        sleeps = []
+        fetcher = HttpFetcher(interval=0.0, retries=3, max_total_seconds=10.0,
+                              clock=lambda: now[0],
+                              sleep=lambda sec: sleeps.append(sec))
+        self.addCleanup(fetcher.close)
+
+        def always_429(url, deadline=None):
+            now[0] += 4.0                       # the attempt itself took 4 s
+            raise FetchError("http_429", url, retryable=True, retry_after=60.0)
+
+        fetcher._get_once = always_429
+        with self.assertRaises(FetchError) as ctx:
+            fetcher.get("https://t.me/s/some_channel")
+        self.assertEqual(ctx.exception.code, "fetch_deadline")
+        self.assertEqual(sleeps, [])            # never slept past the cap
+
     def test_empty_proxy_variable_means_none(self):
         with mock.patch.dict(os.environ, {"https_proxy": "", "HTTPS_PROXY": ""}):
             self.assertNotIn("https", _environment_proxies())

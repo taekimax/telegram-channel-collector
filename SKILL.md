@@ -53,7 +53,11 @@ retry fails too.
    time it was written). The kept channels in `seeds/kept.txt` are pinned only when they are
    in the list, so a fresh install adds both files (`--file seeds/korean-52.txt` then
    `--file seeds/kept.txt`; the comments after `#` become the channel notes) to collect the
-   same 15 kept channels as every other VM.
+   same 14 kept channels as every other VM. Do not add `seeds/blocked.txt`
+   (butler_works, hibulls) or `seeds/muted.txt` (stocknews24h): those repo lists bar
+   the channels on every install — never collected, never ranking/review candidates,
+   `channels add` refuses them even with `--force`, and a stale local entry is
+   neutralised (disabled). Unblocking means removing the line and committing.
 4. `tgc run` collects the last 30 days for every channel. The first run takes a few minutes.
 5. Set up the hourly schedule (next section), then check `tgc status` after the next hour.
 
@@ -69,8 +73,14 @@ Use the first option that exists in this environment:
 - Last resort: `nohup python3 <path>/tgcollect.py loop --interval 3600 >> <data>/loop.log 2>&1 &`
   (stops when the machine restarts; re-check with `tgc status`).
 
-Runs never overlap (a lock file skips a run while another is going). Each run also deletes posts older
-than 30 days.
+Runs never overlap (a lock file skips a run while another is going). Channel-list
+edits and `prune` take the same lock and refuse while a run/ranking holds it, so an
+edit cannot be lost under a concurrent apply. Each run also deletes posts older
+than 30 days. The run deadline is checked before every page (not just at channel
+start), one page fetch has a total time cap including retries, a single broken
+post is skipped with a `post_skipped:...` warning instead of failing the channel
+(the page is refused only when every post on it is broken), and a failure while
+applying one channel fails only that channel.
 
 A run reads several channels at once (`--workers`, default 6) while the daily run's requests to `t.me`
 stay paced (`HttpFetcher` keeps at least 0.25 s between two of them, and a channel's own pages 0.5 s
@@ -93,6 +103,12 @@ old one-at-a-time walk if ever needed.
   The rows themselves all stay in the file (the hourly cursor, the 30-day counts and edit detection
   read them); only what the answer shows changes, so ask for `--dedup` when telling the owner what a
   channel said, and leave it off when the point is what each channel posted.
+- `tgc recent --since <ISO time>` returns posts published since then plus older
+  posts first stored or content-changed since then; re-reading an unchanged post
+  does not resurface it. A `--channel` name that matches no collected channel
+  (for `run`) or is not a valid handle fails instead of silently doing nothing.
+- `tgc post-text <channel> <post_id>` reads one post's text off its public page
+  (read-only; empty text plus an `error` code when unreadable).
 - `tgc stats` shows counts and the stored date range; `tgc status` shows whether collection is healthy.
 
 Each row also stores two identity keys (schema 2): `canonical_key` — the original's
@@ -129,16 +145,23 @@ owner-authorized exception described below; do not improvise other unattended ch
   `--replace <old>` with the channel the owner chose to drop. An unexpired autonomous exclusion
   blocks manual re-add unless the owner explicitly uses `--force`.
 - `tgc channels remove <ch> [--reason "..."] [--purge]` stops collecting; stored posts expire after
-  30 days, or right away with `--purge`.
+  30 days, or right away with `--purge`. Removing/blocking/`--replace`-ing a kept
+  channel — local pin or `seeds/kept.txt` — needs `--force`.
 - `tgc channels block <ch> --reason "..."` removes and keeps it out of future suggestions.
-  `unblock` reverses it.
+  `unblock` reverses a local block; `add --force` on a locally blocked channel
+  unblocks it. Repo-blocked/muted channels (`seeds/blocked.txt`, `seeds/muted.txt`)
+  cannot be added, enabled, pinned, or unblocked locally, even with `--force`.
 - `tgc channels pin <ch>` marks a kept channel: autonomous ranking never drops it for a rule
   failure or cap eviction. The one exception is inactivity: a conditional kept channel below
   50 messages in the last 7 days is removed (the same 50 for every conditional kept channel);
   chinadagudong, china_kis and kgrowth are fixed and have no count limit. `disable`/`enable`
   pauses and resumes a channel without removing it.
   Kept channels also ship with the repo in `seeds/kept.txt`, pinned on every install so ranking
-  behaves the same across agents and VMs; a local pin adds to that list.
+  behaves the same across agents and VMs; a local pin adds to that list, and a local
+  `unpin` does not override it. Kept inactivity is judged only when collection
+  actually observed the window: a kept channel the Korean gate keeps skipping, or
+  whose last successful collection predates the window's end, is deferred, not
+  dropped for the posts that never got stored.
 - A manually muted flag is sticky. Autonomous ranking never scores, selects, or rediscovers it.
   A manually disabled channel is likewise left untouched and does not consume an active slot.
 - `--skip-check` skips the live and Korean checks; use it only when the owner says so.
@@ -160,10 +183,13 @@ selection reaches it, so the attempt and skip order match.
   general channels fill primary slots (45); other selected
   existing channels and all auto-added candidates are provisional.
 - Candidates come from forwards by non-muted managed channels. Popular order is distinct
-  shared originals, then shares, then sharer count. Managed, manually muted, blocked,
-  recently removed, and unexpired-exclusion handles are never candidates. A candidate must
-  still pass the live Korean-only gate before auto-add; failures are skipped for the next
-  candidate in greedy order.
+  shared originals, then shares, then sharer count. Managed, manually muted, blocked
+  (local or repo `seeds/blocked.txt`/`seeds/muted.txt`), recently removed, and
+  unexpired-exclusion handles are never candidates, and a blocked/muted entry still
+  in the list is never a contender. A candidate must still pass the live Korean-only
+  gate before auto-add; failures are skipped for the next candidate in greedy order.
+  Candidate probing is bounded by `--deadline-minutes` (default 20); running out
+  aborts the ranking and applies nothing.
 - Rule-failed and cap-evicted managed channels are removed and barred from re-entry for
   28 days, with reason and metrics stored in `channels.json` under `exclusions`.
 - Auto mode takes the same lock as hourly collection, so it never changes channel state
@@ -183,3 +209,5 @@ selection reaches it, so the attempt and skip order match.
 - `preview_empty_unverified`, `preview_identity`, `preview_time`: the page did not look like a
   Telegram channel page. If every channel shows this at once, Telegram changed its page layout and
   the parser in `tgcollect/parser.py` needs an update; report it to the owner instead of retrying.
+  (One broken post on an otherwise fine page is a `post_skipped:...` warning, not an error.)
+- `fetch_deadline`: one page fetch hit its total time cap (pacing/retries included).

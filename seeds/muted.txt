@@ -1,0 +1,10 @@
+# Owner-muted channels: kept muted on every install, like the local
+# muted flag but in the repo so another agent/VM cannot rediscover and
+# re-add them through ranking. One handle per line, # starts a
+# comment. An entry already in a local channels.json is forced to
+# flag=muted / disabled; a handle not in the list is never a
+# ranking/review candidate and `channels add` refuses it. To revive
+# one, remove its line here and commit (a local enable/unblock does
+# not override this list). This is mute, not block: the channel stays
+# listed where it already is, it is just never collected or selected.
+stocknews24h         # 24H 실시간 주식 뉴스 — 소유자 지시 muted, 랭킹 재진입 금지

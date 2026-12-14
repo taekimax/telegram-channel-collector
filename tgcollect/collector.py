@@ -101,7 +101,9 @@ class ChannelRead:
 def read_channel(fetcher, handle: str, cutoff: int, known_newest: Optional[int],
                  max_pages: int = MAX_PAGES_PER_CHANNEL, page_gap: float = 0.0,
                  sleep: Callable[[float], None] = time.sleep,
-                 korean_only: bool = False, min_hangul_ratio: float = 0.3) -> ChannelRead:
+                 korean_only: bool = False, min_hangul_ratio: float = 0.3,
+                 deadline: Optional[float] = None,
+                 clock: Callable[[], float] = time.time) -> ChannelRead:
     """Walk a channel's preview newest → older and keep what is inside the window.
 
     It stops at whichever comes first:
@@ -112,6 +114,14 @@ def read_channel(fetcher, handle: str, cutoff: int, known_newest: Optional[int],
                       page, not sixty);
     * ``exhausted`` — the channel has nothing older;
     * the page limit, which is reported as a partial read with the window still open.
+
+    ``deadline`` (epoch seconds, on ``clock``) is checked before every
+    page, not just when the channel starts: a 60-page backfill must not
+    run past the run's deadline because it began in time. Running out
+    mid-channel discards the pages already read (applying them would
+    advance the cursor past the unread gap) and reports ``skipped`` /
+    ``run_deadline``; the next run retries the channel whole. One
+    page's own fetch time is bounded by the fetcher's total cap.
     """
     read = ChannelRead(handle=handle)
     before: Optional[int] = None
@@ -121,8 +131,14 @@ def read_channel(fetcher, handle: str, cutoff: int, known_newest: Optional[int],
         while read.pages < max_pages:
             if read.pages and page_gap > 0:
                 sleep(page_gap)
+            if deadline is not None and clock() >= deadline:
+                read.status = "skipped"
+                read.error = "run_deadline"
+                read.posts = []
+                return read
             page = fetch_page(fetcher, handle, before)
             read.pages += 1
+            read.warnings.extend(page.warnings)
             if page.channel_title:
                 read.title = page.channel_title
             if not page.posts:
@@ -177,7 +193,8 @@ def read_channel(fetcher, handle: str, cutoff: int, known_newest: Optional[int],
 def apply_read(store: Store, state: Dict, read: ChannelRead, now: int,
                retention_days: int) -> ChannelResult:
     """Write one channel's read: the posts, then the channel's state. The run's own thread only."""
-    result = ChannelResult(handle=read.handle, pages=read.pages)
+    result = ChannelResult(handle=read.handle, pages=read.pages,
+                           warnings=list(read.warnings))
     cutoff = now - retention_days * 86400
     known_newest = state.get("newest_post_id")
     covered_since = state.get("covered_since")
@@ -238,14 +255,17 @@ def _skipped_result(store: Store, state: Dict, read: ChannelRead) -> ChannelResu
 
 def collect_channel(store: Store, fetcher, handle: str, retention_days: int, now: int,
                     max_pages: int = MAX_PAGES_PER_CHANNEL,
-                    korean_only: bool = False, min_hangul_ratio: float = 0.3) -> ChannelResult:
+                    korean_only: bool = False, min_hangul_ratio: float = 0.3,
+                    deadline: Optional[float] = None,
+                    clock: Callable[[], float] = time.time) -> ChannelResult:
     """Read one channel and write it at once (the `--channel` path and the tests)."""
     state = store.state(handle)
     state["last_attempt_at"] = epoch_to_iso(now)
     cutoff = now - retention_days * 86400
     read = read_channel(fetcher, handle, cutoff, state.get("newest_post_id"),
                         max_pages=max_pages, korean_only=korean_only,
-                        min_hangul_ratio=min_hangul_ratio)
+                        min_hangul_ratio=min_hangul_ratio,
+                        deadline=deadline, clock=clock)
     if read.status == "skipped":
         return _skipped_result(store, state, read)
     return apply_read(store, state, read, now, retention_days)
@@ -281,6 +301,34 @@ class RunLock:
         self.fh.close()
 
 
+def _apply_safely(store: Store, state: Dict, read: ChannelRead, now: int,
+                  retention_days: int) -> ChannelResult:
+    """Apply one channel, isolating any failure to that channel.
+
+    An exception while writing one channel (a SQLite error, a post the
+    store chokes on) must not sink the run: the other channels still
+    apply, the run record still finishes, and this channel is reported
+    failed with its failure count bumped when the state write itself
+    still works.
+    """
+    try:
+        if read.status == "skipped":
+            return _skipped_result(store, state, read)
+        return apply_read(store, state, read, now, retention_days)
+    except Exception as exc:                          # one channel, not the run
+        result = ChannelResult(handle=read.handle, status="failed",
+                               error=f"internal: {type(exc).__name__}",
+                               pages=read.pages, warnings=list(read.warnings))
+        try:
+            store.db.rollback()
+            state["consecutive_failures"] = int(state.get("consecutive_failures") or 0) + 1
+            state["last_error"] = result.error
+            store.save_state(state)
+        except Exception:
+            pass                                      # the store itself is broken
+        return result
+
+
 def run_collection(store: Store, channels: ChannelList, fetcher, now: Optional[int] = None,
                    deadline_seconds: int = 50 * 60, prune: bool = True,
                    clock: Callable[[], float] = time.time,
@@ -311,7 +359,8 @@ def run_collection(store: Store, channels: ChannelList, fetcher, now: Optional[i
             return ChannelRead(handle=handle, status="skipped", error="run_deadline")
         return read_channel(fetcher, handle, cutoff, states[handle].get("newest_post_id"),
                             page_gap=page_gap, korean_only=korean_only,
-                            min_hangul_ratio=min_ratio)
+                            min_hangul_ratio=min_ratio,
+                            deadline=started + deadline_seconds, clock=clock)
 
     if workers > 1 and len(targets) > 1:
         by_handle: Dict[str, ChannelResult] = {}
@@ -324,19 +373,18 @@ def run_collection(store: Store, channels: ChannelList, fetcher, now: Optional[i
                 except Exception as exc:                      # a worker never sinks the run
                     read_result = ChannelRead(handle=handle, status="failed",
                                               error=f"internal: {type(exc).__name__}")
-                if read_result.status == "skipped":
-                    by_handle[handle] = _skipped_result(store, states[handle], read_result)
-                else:
-                    by_handle[handle] = apply_read(store, states[handle], read_result,
-                                                   started, retention)
+                by_handle[handle] = _apply_safely(store, states[handle], read_result,
+                                                  started, retention)
         results = [by_handle[handle] for handle in targets]
     else:
         for handle in targets:
-            read_result = read(handle)
-            if read_result.status == "skipped":
-                results.append(_skipped_result(store, states[handle], read_result))
-            else:
-                results.append(apply_read(store, states[handle], read_result, started, retention))
+            try:
+                read_result = read(handle)
+            except Exception as exc:                  # same isolation as the pool
+                read_result = ChannelRead(handle=handle, status="failed",
+                                          error=f"internal: {type(exc).__name__}")
+            results.append(_apply_safely(store, states[handle], read_result,
+                                         started, retention))
     pruned = store.prune(retention, started) if prune else 0
     failed = [r for r in results if r.status in ("failed", "skipped")]
     summary = {
