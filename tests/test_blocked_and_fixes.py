@@ -33,7 +33,11 @@ def cli(app, *argv):
 
 class RepoListsTest(unittest.TestCase):
     def test_owner_block_and_mute_ship_with_repo(self):
-        self.assertEqual(blocked_handles(), {"butler_works", "hibulls"})
+        self.assertEqual(blocked_handles(), {
+            "butler_works", "hibulls", "ked_epic_ai",
+            "awake_realtimecheck", "chartbooknews", "chartbookx",
+            "btcpentagon",
+        })
         self.assertEqual(muted_handles(), {"stocknews24h"})
 
     def test_blocked_entry_in_channels_is_neutralised(self):
