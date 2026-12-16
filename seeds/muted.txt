@@ -7,4 +7,5 @@
 # one, remove its line here and commit (a local enable/unblock does
 # not override this list). This is mute, not block: the channel stays
 # listed where it already is, it is just never collected or selected.
+
 stocknews24h         # 24H 실시간 주식 뉴스 — 소유자 지시 muted, 랭킹 재진입 금지

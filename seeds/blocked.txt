@@ -7,5 +7,11 @@
 # commit. An entry that is already in a local channels.json is
 # neutralised (disabled, excluded from collection and ranking) rather
 # than collected.
+
+ked_epic_ai            # @2026-12-16T09:24:13Z | 로컬 차단 동기화
+awake_realtimecheck    # @2026-12-16T09:24:13Z | 로컬 차단 동기화
 butler_works         # 버틀러 - 증권사 리포트 요약 — 소유자 지시 차단 (2026-12-15)
 hibulls              # 하이불스 — 소유자 지시 차단 (2026-12-15)
+chartbooknews          # @2026-12-12T15:11:42Z | 볼륨 과다로 muted
+chartbookx             # @2026-12-12T15:11:42Z | 볼륨 과다로 muted
+btcpentagon            # @2026-12-16T09:20:04Z | 앱 상세 시트 차단 요청

@@ -19,6 +19,7 @@ from .parser import canonical_handle, epoch_to_iso
 from .ranking import (RankingDeadline, active_exclusions, append_decision_log,
                       apply_ranking, rank_channels, render_ranking)
 from .review import render_markdown, review
+from .seeds_sync import resolve_seed_conflicts, sync_and_push_seeds
 from .store import (CHANNEL_FLAGS, ChannelList, Store, blocked_handles,
                     kept_handles, muted_handles)
 
@@ -193,6 +194,19 @@ def cmd_channels(app: App, args) -> int:
 def _cmd_channels(app: App, args) -> int:
     channels = app.channels()
     action = args.action
+    if action == "sync-seeds":
+        local_src = None if getattr(args, "no_local", False) else channels
+        if getattr(args, "push", False):
+            result = sync_and_push_seeds(local_channels=local_src)
+        else:
+            result = resolve_seed_conflicts(local_channels=local_src)
+        if args.json:
+            out(result)
+        else:
+            print(f"시드 동기화 완료: 변경 {result.get('changed_files') or '없음'}, "
+                  f"충돌 해소 {len(result.get('conflicts_resolved', []))}건"
+                  + (" (GitHub 푸시 완료)" if result.get("pushed") else ""))
+        return 0
     if action == "list":
         store = app.store()
         states = store.all_states()
@@ -402,6 +416,10 @@ def _cmd_channels(app: App, args) -> int:
                   + (f" [{entry.get('flag', 'primary')}]" if action == "enable" else "") + ".")
         elif action in ("pin", "unpin"):
             entry["pinned"] = action == "pin"
+            if action == "pin":
+                entry["pinned_at"] = now_iso
+            else:
+                entry.pop("pinned_at", None)
             if action == "unpin" and h in kept_handles():
                 print(f"- {h}: 로컬 고정은 풀었지만 저장소 유지 목록(seeds/kept.txt)에 있어 "
                       "여전히 유지 채널입니다.")
@@ -712,7 +730,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("channels", help="채널 목록 보기·추가·빼기")
     s.add_argument("action", choices=["list", "add", "remove", "enable", "disable", "pin", "unpin",
-                                      "block", "unblock", "note"])
+                                      "block", "unblock", "note", "sync-seeds"])
     s.add_argument("handles", nargs="*", help="@이름, t.me/이름 또는 이름 (여러 개 가능)")
     s.add_argument("--file", help="한 줄에 채널 하나씩 적은 파일 (# 뒤는 메모)")
     s.add_argument("--replace", help="add: 이 채널을 빼고 그 자리에 추가")
@@ -724,6 +742,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--purge", action="store_true", help="remove/block: 저장된 글도 바로 삭제")
     s.add_argument("--skip-check", action="store_true", help="add: 공개 페이지·한국어 확인 생략")
     s.add_argument("--force", action="store_true")
+    s.add_argument("--push", action="store_true", help="sync-seeds: 충돌 해소 후 GitHub에 커밋·푸시")
+    s.add_argument("--no-local", action="store_true", help="sync-seeds: 로컬 channels.json 병합 생략")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_channels)
 
